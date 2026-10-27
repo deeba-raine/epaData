@@ -54,3 +54,9 @@ class AnnualRecord(db.Model):
     noxControlInfo = db.Column(db.String)
     pmControlInfo = db.Column(db.String)
     programCode = db.Column(db.String, nullable=False)
+
+class Factor(db.Model):
+    version = db.Column(db.String, primary_key=True)
+    mapping = db.Column(db.String, primary_key=True)
+    category = db.Column(db.String, primary_key=True)
+    CF = db.Column(db.Double, nullable=False)

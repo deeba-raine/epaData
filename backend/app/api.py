@@ -5,6 +5,7 @@ from . import dbManagement as manage
 from . import services as serv
 from . import tables as table
 from . import camApi as cam
+from pathlib import Path
 import pandas as pd
 import time
 import uuid
@@ -377,4 +378,26 @@ def retrieveUpload():
             manage.sessionEnd()
             return jsonify({"error": "Try a Different Name (Name Must Be Unique)"})
     return jsonify({"message": "Changes Pushed", "rows": accepted, "dropped": dropped})
+
+# phase 2 work
+@api.post('/traciUpload')
+def traciImport():
+    file = request.files.get("file")
+    if not file or not file.filename:
+        return jsonify({"error": "Not Excel File"})
+
+    # read file into a dataframe, return error if unsuccessful
+    try:
+        df = pd.read_excel(file)
+        name = file.filename
+    except Exception:
+        return jsonify({"error": "Not Excel File"})
+    # grab SO2, CO2, and NOx from uploaded file and push to database; map to corresponding chemicals
+    if(manage.importTraci('SO2', 'SULFUR DIOXIDE', name, df)):
+        if(manage.importTraci('CO2', 'CARBON DIOXIDE', name, df)):
+            if(manage.importTraci('NOx', 'NITROGEN OXIDES', name, df)):
+                return jsonify({'status': 200})
+            return jsonify({'error': 'Issues Detected in the NOx Row'})
+        return jsonify({'error': 'Issues Detected in the CO2 Row'})
+    return jsonify({'error': 'Issues Detected in the SO2 Row'})
 

@@ -139,4 +139,3 @@ class Upload:
             ret.append(True)
         # Return Dictionary
         return dict(zip(fields, ret))
-
