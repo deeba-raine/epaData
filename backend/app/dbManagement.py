@@ -417,25 +417,56 @@ def aggregate(agg: str, metric):
 def importTraci(chem: str, map: str, name: str, df: pd.DataFrame) -> bool:
     try:
         # open src file and find mapping
-        ver = name[6:]
+        ver = name
         row = df[df['Substance Name'] == map]
 
         # iterate through rows and where it has a numeric value create a factor
-        nums = pd.to_numeric(row, errors='coerce').dropna()
+        nums = pd.to_numeric(row.iloc[0], errors='coerce').dropna()
         for cat, n in nums.items():
+            # skip CAS rows
+            if 'CAS #' in cat:
+                continue
             item = table.Factor(
                 version=ver,
                 mapping=chem,
-                category=cat,
+                # this only works cause we are working exclusively with air categories
+                category=cat.split(' Air (')[0],
+                unit=cat.split('(')[1][:-1],
+                # we only work with air accidification, ozone depletion, and global climate so all mediums are air
+                medium='air',
                 CF=n
             )
             db.session.add(item)
             db.session.flush()
 
         # all numeric rows iterated, return true
-        db.session.commit()
         return True
     except Exception:
         # return false so api knows nothing went through
         db.session.rollback()
         return False
+
+def getFactor(chem, ver, cat) -> float | None:
+    fac = db.session.get(table.Factor, (ver, chem, cat))
+    return fac.CF if fac is not None else None
+
+def getFactors(ver: str, chem: str=None) -> list:
+    # returns a list of objects so categories, CF, chemicals, etc. are accessable/quantifiable
+    if chem is None:
+        # return all factors in that version
+        return table.Factor.query.filter_by(version = ver).all()
+    return table.Factor.query.filter_by(version = ver, mapping=chem).all()
+
+def getAllT() -> list:
+    fields = {"facility_id": table.Facility.id, "facility_name": table.Facility.name, "state": table.Facility.state,
+                  "county": table.Facility.county, "latitude": table.Facility.latitude, "key": table.Unit.key,
+                  "longitude": table.Facility.longitude, "category": table.Facility.category, "unit_id": table.Unit.id,
+                  "type": table.Unit.type, "primary_fuel": table.Unit.primaryFuel, "secondary_fuel": table.Unit.secondaryFuel,
+                  "operating_date": table.Unit.operatingDate, "retirement_date": table.Unit.retirementDate, "year": table.AnnualRecord.reportingYear,
+                  "operating_time": table.AnnualRecord.operatingTime, "gross": table.AnnualRecord.grossLoad,
+                  "steam_load": table.AnnualRecord.steamLoad, "heat_input": table.AnnualRecord.heatInput, "co2": table.AnnualRecord.massCo2,
+                  "so2": table.AnnualRecord.massSo2, "nox": table.AnnualRecord.massNox, "so2_control": table.AnnualRecord.so2ControlInfo,
+                  "nox_control": table.AnnualRecord.noxControlInfo, "pm": table.AnnualRecord.pmControlInfo, "program_code": table.AnnualRecord.programCode,
+                  "source": table.AnnualRecord.source}
+
+    return db.session.execute(db.select(*[c.label(n) for n, c in fields.items()]).select_from(table.AnnualRecord).join(table.Unit, table.AnnualRecord.unitId == table.Unit.key).join(table.Facility, table.AnnualRecord.facilityID == table.Facility.id)).mappings().all()

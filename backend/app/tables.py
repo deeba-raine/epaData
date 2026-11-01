@@ -59,4 +59,6 @@ class Factor(db.Model):
     version = db.Column(db.String, primary_key=True)
     mapping = db.Column(db.String, primary_key=True)
     category = db.Column(db.String, primary_key=True)
+    medium = db.Column(db.String)
+    unit = db.Column(db.String)
     CF = db.Column(db.Double, nullable=False)

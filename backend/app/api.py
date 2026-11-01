@@ -388,16 +388,68 @@ def traciImport():
 
     # read file into a dataframe, return error if unsuccessful
     try:
-        df = pd.read_excel(file)
-        name = file.filename
+        df = pd.read_excel(file, sheet_name='Substances')
+        name = pd.read_excel(file, sheet_name=0, header=None).iloc[0, 0]
     except Exception:
         return jsonify({"error": "Not Excel File"})
     # grab SO2, CO2, and NOx from uploaded file and push to database; map to corresponding chemicals
     if(manage.importTraci('SO2', 'SULFUR DIOXIDE', name, df)):
         if(manage.importTraci('CO2', 'CARBON DIOXIDE', name, df)):
             if(manage.importTraci('NOx', 'NITROGEN OXIDES', name, df)):
+                # push changes and return a string to frontend
+                manage.sessionFin()
                 return jsonify({'status': 200})
+            # roll back on all fails
+            manage.sessionEnd()
             return jsonify({'error': 'Issues Detected in the NOx Row'})
+        manage.sessionEnd()
         return jsonify({'error': 'Issues Detected in the CO2 Row'})
+    manage.sessionEnd()
     return jsonify({'error': 'Issues Detected in the SO2 Row'})
 
+
+@api.get('/traci/factors/<ver>')
+def getVerCategories(ver):
+    # returns a list of the version's categories, mediums, and pollutents
+    return jsonify({'items': [{"pollutant": f.mapping.lower(), "medium": f.medium, "category": f.category, "version": f.version, "value": f.CF, "unit": f.unit} for f in manage.getFactors(ver)]})
+
+@api.get('/traci/factors/<ver>/<chem>')
+def getCategories(ver, chem):
+    # returns a list of a given chemicals categories--by version--
+    chems = manage.getFactors(ver, chem)
+    cats = set()
+
+    for c in chems:
+        cats.add(c.category)
+    return jsonify({'items': list(cats)})
+
+@api.get('/analysis/records')
+def getRecords():
+    mappings = {'facility_name': 'facility', 'facility_id': 'facilityId', 'unit_id': 'unit',
+                 'primary_fuel':'fuel', 'type': 'unitType', 'program_code': 'program', 'heat_input': 'heatInput',
+                 'operating_time': 'operatingTime'}
+
+    # iterate through all lines to build return list
+    ret = []
+    for i, r in enumerate(manage.getAllT()):
+        d = dict(r)
+        ret.append({mappings.get(x, x): d[x] for x in d})
+        ret[-1]['unit'] = f"{d['facility_id']}-{d['unit_id']}"
+
+        # aggregate controls and insert hasControls bool
+        parts = [d[k] for k in ('so2_control','nox_control','pm') if d[k]]
+        ret[-1]['controls'] = ", ".join(parts) if parts else "None"
+        ret[-1]['hasControls'] = bool(parts)
+        del(ret[-1]['pm'])
+        del(ret[-1]['so2_control'])
+        del(ret[-1]['nox_control'])
+
+    # order isn't set, after ret is built go back through and append previous year emission data
+    lookup = {(r['facilityId'], r['unit'], r['year']): r for r in ret}
+    for r in ret:
+        p = lookup.get((r['facilityId'], r['unit'], r['year']-1), None)
+        if p is None: continue
+        r['previousCo2'] = p['co2']
+        r['previousSo2'] = p['so2']
+        r['previousNox'] = p['nox']
+    return jsonify({'items': ret})
