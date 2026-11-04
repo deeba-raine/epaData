@@ -1,6 +1,13 @@
 # Import Dependencies
 from collections import namedtuple
 import pandas as pd
+import numpy as np
+from sklearn import datasets, model_selection
+from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LinearRegression
 import json
 
 # Upload Class for Upload Services
@@ -139,3 +146,78 @@ class Upload:
             ret.append(True)
         # Return Dictionary
         return dict(zip(fields, ret))
+
+class Predictions:
+    def __init__(self, records: list):
+        # passed a list of records; create and store dataframe based off it
+        self.df = pd.DataFrame(records).sort_values(by="year").drop_duplicates(['unit', 'year'])
+
+    def trainingSample(self) -> pd.DataFrame:
+        ret = self.df.copy()
+        ret = ret[['gross', 'heatInput', 'operatingTime', 'fuel', 'unitType', 'state', 'hasControls', 'previousCo2', 'previousSo2',
+                'previousNox', 'co2', 'so2', 'nox', 'year', 'unit']]
+        # drop rows without a 'next year' and 'next co2'
+        ret = ret.sort_values(['unit', 'year'])
+
+        ret['nextCo2'] = ret.groupby('unit')['co2'].shift(-1)
+        ret = ret[ret['year'].eq(ret.groupby('unit')['year'].shift(-1) - 1)].copy()
+        ret = ret.dropna(subset=['nextCo2'])
+        #ret = ret.drop(columns='year')
+        
+        # create hasPrevious flag
+        ret['hasPrevious'] = ret[['previousCo2', 'previousSo2', 'previousNox']].notna().any(axis=1)
+
+        # one hot-encode
+        features = ret[['fuel', 'unitType', 'state']]
+
+        oneH = OneHotEncoder(sparse_output=False)
+        eDf = pd.DataFrame(oneH.fit_transform(features), columns=oneH.get_feature_names_out(), index=features.index)
+        ret = pd.concat([ret.drop(columns=features.columns), eDf], axis=1)
+
+        return ret
+
+    def split(self, sample: pd.DataFrame):
+        years = sorted(sample['year'].unique())
+        cut = years[max(1, int(len(years) * 0.75)) - 1]
+        self.cut = cut
+        return sample[sample['year'] <= cut], sample[sample['year'] > cut]
+
+    def eval(self, pred, test: pd.DataFrame) -> dict:
+        groundT = test['nextCo2']
+        res = groundT - pred
+        nz = groundT != 0
+
+        rows = test[['unit', 'year']].assign(actual=groundT, predicted=pred, residual=res)
+        rows = rows.reindex(rows['residual'].abs().sort_values(ascending=False).index).head(8)
+
+        # extract intended metrics from the given rows
+        return {
+            'count': len(groundT),
+            'mae': mean_absolute_error(groundT, pred),
+            'rmse': root_mean_squared_error(groundT, pred),
+            'r2': r2_score(groundT, pred),
+            'mape': float(np.mean(np.abs(res[nz] / groundT[nz])) * 100),
+            'residuals': rows.to_dict('records')
+        }
+
+    def linearReg(self, base: pd.DataFrame=None):
+        if base is not None:
+            self.df = base
+
+        # create sample space and derive training and testing split from it
+        sampleSpace = self.trainingSample()
+        train, test = self.split(sampleSpace)
+
+        # turn split into regression training
+        trainY = train['nextCo2']
+        trainX = train.drop(columns=['year', 'unit', 'nextCo2'])
+        testX = test.drop(columns=['year', 'unit', 'nextCo2'])
+
+        # train model and grab metrics from its prediction
+        reg = make_pipeline(SimpleImputer(strategy='median'), LinearRegression())
+        reg.fit(trainX, trainY)
+        pred = reg.predict(testX)
+        self.eval(pred, test)
+
+        # return model data for caller to store in database
+        return

@@ -18,6 +18,9 @@ pending = {}
 timeout = 30*60
 retrieveCnt = 0
 
+# cached recomendation object
+rec = None
+
 def cleanupPending():
     now = time.time()
     # Check Pending for Expired Queries
