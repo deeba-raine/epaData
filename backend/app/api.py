@@ -7,6 +7,7 @@ from . import tables as table
 from . import camApi as cam
 from pathlib import Path
 import pandas as pd
+import joblib
 import time
 import uuid
 import json
@@ -18,8 +19,10 @@ pending = {}
 timeout = 30*60
 retrieveCnt = 0
 
-# cached recomendation object
-rec = None
+# cached model objects
+reg = None
+ran = None
+meanC = None
 
 def cleanupPending():
     now = time.time()
@@ -460,3 +463,114 @@ def getRecords():
         r['previousSo2'] = p['so2']
         r['previousNox'] = p['nox']
     return jsonify({'items': ret})
+
+
+@api.post('/models/train')
+def train3():
+    try:
+        # get records for model inputs
+        unpacked = getRecords().json['items']
+
+        # train all 3, stored in different object for easy predictions
+        global reg, ran, meanC
+        reg = serv.Predictions(unpacked)
+        ran = serv.Predictions(unpacked)
+        meanC = serv.Predictions(unpacked)
+
+        # store all 3 in database and items for return all 3s metadata
+        m0 = reg.train('reg')
+        m1 = ran.train('ran')
+        m2 = meanC.meanBase()
+        ret = [m0, m1, m2]
+        for model in ret:
+            manage.pushModel(model)
+        return jsonify({'items': ret})
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@api.get('/models')
+def getM():
+    # return the same as train but without the training itself
+    models = manage.getModels(3)
+
+    return jsonify({'items': [
+        {
+            'id': m.id,
+            'key': m.key,
+            'target': m.target,
+            'features': m.features,
+            'parameters': m.parameters,
+            'metrics': m.metrics,
+            'residuals': m.residuals,
+            'ranges': m.ranges,
+            'trainPeriod': m.trainPeriod,
+            'testPeriod': m.testPeriod,
+            'trainCount': m.trainCount,
+            'testCount': m.testCount,
+            'trainedAt': m.trainedAt.isoformat(),
+            'path': m.path
+        }
+        for m in models
+    ]})
+
+@api.post('/predict')
+def predictCo2():
+    # post input validation
+    key = request.form.get("model")
+    if key not in ('mean', 'linear', 'rf'):
+        return jsonify({"error": "Model Must Be mean, linear, or rf"})
+    try:
+        records = json.loads(request.form.get("records"))
+    except Exception:
+        return jsonify({"error": "Records Have Incorrect Format"})
+    if not isinstance(records, list) or not records:
+        return jsonify({"error": "Records Must Be a List"})
+
+    m = manage.getModel(key)
+    if m is None:
+        return jsonify({"error": "Train the Models First"})
+
+    try:
+        # mean models have no pipeline to execute
+        if key == 'mean':
+            preds = [m.parameters['mean']] * len(records)
+        else:
+            pipe = joblib.load(m.path)
+
+            # build each row for prediction; must match training column order
+            rows = []
+            for r in records:
+                x = {k: r.get(k) for k in m.features if k != 'hasPrevious'}
+                x['hasPrevious'] = any(r.get(k) is not None for k in ('previousCo2', 'previousSo2', 'previousNox'))
+                rows.append(x)
+            df = pd.DataFrame(rows, columns=m.features)
+
+            # numeric value validation/range checking
+            numeric = [c for c in m.features if c not in ('fuel', 'unitType', 'state', 'hasControls', 'hasPrevious')]
+            df[numeric] = df[numeric].apply(pd.to_numeric, errors='coerce')
+            preds = pipe.predict(df)
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+    # mean borrows linear ranges for illustration
+    ref = m if m.ranges else manage.getModel('linear')
+    limits = ref.ranges if ref and ref.ranges else {}
+    labels = {'gross': 'Gross load', 'heatInput': 'Heat input', 'operatingTime': 'Operating time',
+              'previousCo2': 'Previous-year CO2', 'previousSo2': 'Previous-year SO2', 'previousNox': 'Previous-year NOx'}
+
+    items = []
+    for r, p in zip(records, preds):
+        bad = []
+        for k, (lo, hi) in limits.items():
+            v = r.get(k)
+            # log out of range instances for frontend usage
+            if isinstance(v, (int, float)) and (v < lo or v > hi):
+                bad.append(f"{labels[k]} outside training range ({lo:,.0f}\u2013{hi:,.0f}); extrapolation may be unreliable.")
+
+        # create return list
+        items.append({
+            'prediction': float(p),
+            'outOfRange': len(bad) > 0,
+            'warning': " ".join(bad) if bad else "Within stored training range."
+        })
+    return jsonify({'items': items, 'model': key})

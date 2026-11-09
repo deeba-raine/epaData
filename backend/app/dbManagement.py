@@ -422,6 +422,11 @@ def importTraci(chem: str, map: str, name: str, df: pd.DataFrame) -> bool:
 
         # iterate through rows and where it has a numeric value create a factor
         nums = pd.to_numeric(row.iloc[0], errors='coerce').dropna()
+
+        # delete version rows before pushing to avoid primary key collisions
+        table.Factor.query.filter_by(version=ver).delete()
+        db.session.commit()
+
         for cat, n in nums.items():
             # skip CAS rows
             if 'CAS #' in cat:
@@ -458,7 +463,7 @@ def getFactors(ver: str=None, chem: str=None) -> list:
         query = query.filter_by(version=ver)
     if chem is not None:
         # return all factors of that pollutant
-        query = query.filter_by(db.func.lower(table.Factor.mapping) == chem.lower())
+        query = query.filter(db.func.lower(table.Factor.mapping) == chem.lower())
     return query.all()
 
 def getAllT() -> list:
@@ -474,3 +479,18 @@ def getAllT() -> list:
                   "source": table.AnnualRecord.source}
 
     return db.session.execute(db.select(*[c.label(n) for n, c in fields.items()]).select_from(table.AnnualRecord).join(table.Unit, table.AnnualRecord.unitId == table.Unit.key).join(table.Facility, table.AnnualRecord.facilityID == table.Facility.id)).mappings().all()
+
+def pushModel(model: dict):
+    item = table.TrainedModel(**model)
+    db.session.add(item)
+    db.session.commit()
+
+def getModels(num: int=3) -> list:
+    models = table.TrainedModel.query.order_by(
+        table.TrainedModel.trainedAt.desc()
+    ).limit(num).all()
+    return models
+
+def getModel(type: str) -> table.TrainedModel | None:
+    query = table.TrainedModel.query.filter_by(key=type)
+    return query.order_by(table.TrainedModel.trainedAt.desc()).first()
