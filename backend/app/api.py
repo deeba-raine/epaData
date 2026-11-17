@@ -7,7 +7,6 @@ from . import tables as table
 from . import camApi as cam
 from pathlib import Path
 import pandas as pd
-import joblib
 import time
 import uuid
 import json
@@ -18,11 +17,6 @@ api = Blueprint("api", __name__)
 pending = {}
 timeout = 30*60
 retrieveCnt = 0
-
-# cached model objects
-reg = None
-ran = None
-meanC = None
 
 def cleanupPending():
     now = time.time()
@@ -472,7 +466,6 @@ def train3():
         unpacked = getRecords().json['items']
 
         # train all 3, stored in different object for easy predictions
-        global reg, ran, meanC
         reg = serv.Predictions(unpacked)
         ran = serv.Predictions(unpacked)
         meanC = serv.Predictions(unpacked)
@@ -513,6 +506,27 @@ def getM():
         for m in models
     ]})
 
+def loadModel(key):
+    # grab the most recent model of type key in database
+    row = manage.getModel(key)
+    if row is None:
+        return None
+    model = serv.Predictions()
+    model.load(row)
+    return model
+
+def runModel(key, records):
+    model = loadModel(key)
+    if model is None:
+        return None
+
+    # mean borrows linear ranges for illustrative purposes
+    ranges = model.ranges
+    if not ranges:
+        ref = manage.getModel('linear')
+        ranges = ref.ranges if ref and ref.ranges else {}
+    return [{'prediction': p} | f for p, f in zip(model.predict(records), model.check(records, ranges))]
+
 @api.post('/predict')
 def predictCo2():
     # post input validation
@@ -526,51 +540,17 @@ def predictCo2():
     if not isinstance(records, list) or not records:
         return jsonify({"error": "Records Must Be a List"})
 
-    m = manage.getModel(key)
-    if m is None:
-        return jsonify({"error": "Train the Models First"})
-
     try:
-        # mean models have no pipeline to execute
-        if key == 'mean':
-            preds = [m.parameters['mean']] * len(records)
-        else:
-            pipe = joblib.load(m.path)
-
-            # build each row for prediction; must match training column order
-            rows = []
-            for r in records:
-                x = {k: r.get(k) for k in m.features if k != 'hasPrevious'}
-                x['hasPrevious'] = any(r.get(k) is not None for k in ('previousCo2', 'previousSo2', 'previousNox'))
-                rows.append(x)
-            df = pd.DataFrame(rows, columns=m.features)
-
-            # numeric value validation/range checking
-            numeric = [c for c in m.features if c not in ('fuel', 'unitType', 'state', 'hasControls', 'hasPrevious')]
-            df[numeric] = df[numeric].apply(pd.to_numeric, errors='coerce')
-            preds = pipe.predict(df)
+        items = runModel(key, records)
     except Exception as e:
-        return jsonify({'error': str(e)})
-
-    # mean borrows linear ranges for illustration
-    ref = m if m.ranges else manage.getModel('linear')
-    limits = ref.ranges if ref and ref.ranges else {}
-    labels = {'gross': 'Gross load', 'heatInput': 'Heat input', 'operatingTime': 'Operating time',
-              'previousCo2': 'Previous-year CO2', 'previousSo2': 'Previous-year SO2', 'previousNox': 'Previous-year NOx'}
-
-    items = []
-    for r, p in zip(records, preds):
-        bad = []
-        for k, (lo, hi) in limits.items():
-            v = r.get(k)
-            # log out of range instances for frontend usage
-            if isinstance(v, (int, float)) and (v < lo or v > hi):
-                bad.append(f"{labels[k]} outside training range ({lo:,.0f}\u2013{hi:,.0f}); extrapolation may be unreliable.")
-
-        # create return list
-        items.append({
-            'prediction': float(p),
-            'outOfRange': len(bad) > 0,
-            'warning': " ".join(bad) if bad else "Within stored training range."
-        })
+        return jsonify({"error": str(e)})
+    if items is None:
+        return jsonify({"error": "Train the Models First"})
     return jsonify({'items': items, 'model': key})
+
+# @api.post('/sensitivity/oat')
+# def predictSteps():
+#     # initialize values
+#     key = request.form.get("model")
+#     record = request.form.get("baseline")
+#     mode = request.form.get("mode")

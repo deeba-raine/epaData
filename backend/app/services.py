@@ -153,9 +153,15 @@ class Upload:
         return dict(zip(fields, ret))
 
 class Predictions:
-    def __init__(self, records: list):
-        # passed a list of records [dict]; create and store dataframe based off it
-        self.df = pd.DataFrame(records).sort_values(by="year").drop_duplicates(['unit', 'year'])
+    def __init__(self, records: list=None):
+        self.pipeline = None
+        self.features = None
+        self.ranges = None
+        self.mean = None
+
+        # if passed a list of records [dict]; create and store dataframe based off it
+        if records is not None:
+            self.df = pd.DataFrame(records).sort_values(by="year").drop_duplicates(['unit', 'year'])
 
     def trainingSample(self) -> pd.DataFrame:
         ret = self.df.copy()
@@ -174,8 +180,15 @@ class Predictions:
         return ret
 
     def split(self, sample: pd.DataFrame):
-        years = sorted(sample['year'].unique())
-        cut = years[max(1, int(len(years) * 0.75)) - 1]
+        # shift from year to rows so ratio of train:test is roughly 3:1
+        share = sample['year'].value_counts().sort_index().cumsum() / len(sample)
+        cut = share[share >= 0.75].index[0]
+        # ensure at least one year of testing; preserve old code
+        if cut == share.index[-1] and len(share) > 1:
+            cut = share.index[-2]
+
+        # years = sorted(sample['year'].unique())
+        # cut = years[max(1, int(len(years) * 0.75)) - 1]
         self.cut = cut
         return sample[sample['year'] <= cut], sample[sample['year'] > cut]
 
@@ -197,15 +210,44 @@ class Predictions:
             'residuals': rows.to_dict('records')
         }
 
-    def predict(self, record) -> float:
-        # build features from record
-        features = ['gross', 'heatInput', 'operatingTime', 'fuel', 'unitType', 'state', 'hasControls', 'previousCo2', 'previousSo2',
-                'previousNox', 'co2', 'so2', 'nox']
-        x = {k: v for k, v in record.items() if k in features}
+    def load(self, row):
+        # rebuild from database stored row
+        self.features = row.features
+        self.ranges = row.ranges
+        self.mean = row.parameters.get('mean')
+        if row.path:
+            self.pipeline = joblib.load(row.path)
 
-        # hasPrevious evaluation checks all 3 previous-related entries
-        x['hasPrevious'] = any([x['previousCo2'] is not None, x['previousSo2'] is not None, x['previousNox'] is not None])
-        return self.pipeline.predict(pd.DataFrame([x]))[0]
+    def predict(self, records: list) -> list:
+        # mean models have no pipeline to execute
+        if self.pipeline is None:
+            return [self.mean] * len(records)
+
+        # build each row for prediction; must match training column order
+        rows = []
+        for r in records:
+            x = {k: r.get(k) for k in self.features if k != 'hasPrevious'}
+            x['hasPrevious'] = any(r.get(k) is not None for k in ('previousCo2', 'previousSo2', 'previousNox'))
+            rows.append(x)
+        df = pd.DataFrame(rows, columns=self.features)
+
+        # numeric value validation
+        numeric = [c for c in self.features if c not in ('fuel', 'unitType', 'state', 'hasControls', 'hasPrevious')]
+        df[numeric] = df[numeric].apply(pd.to_numeric, errors='coerce')
+        return [float(p) for p in self.pipeline.predict(df)]
+
+    def check(self, records: list, ranges: dict) -> list:
+        labels = {'gross': 'Gross load', 'heatInput': 'Heat input', 'operatingTime': 'Operating time',
+                  'previousCo2': 'Previous-year CO2', 'previousSo2': 'Previous-year SO2', 'previousNox': 'Previous-year NOx'}
+        ret = []
+        for r in records:
+            bad = []
+            for k, (lo, hi) in ranges.items():
+                v = r.get(k)
+                if isinstance(v, (int, float)) and (v < lo or v > hi):
+                    bad.append(f"{labels[k]} outside training range ({lo:,.0f}\u2013{hi:,.0f}); extrapolation may be unreliable.")
+            ret.append({'outOfRange': len(bad) > 0, 'warning': " ".join(bad) if bad else "Within stored training range."})
+        return ret
 
     def train(self, type: str, base: pd.DataFrame=None):
         if type not in ('reg', 'ran'):
@@ -224,6 +266,8 @@ class Predictions:
 
         # collect values for model storage/metadata
         ranges = {c: [float(trainX[c].min()), float(trainX[c].max())] for c in ['gross','heatInput','operatingTime','previousCo2','previousSo2','previousNox']}
+        self.features = list(trainX.columns)
+        self.ranges = ranges
         path = Path('instance') / f'{type}_{uuid.uuid4().hex}.pkl'
         parameters = {
             'pipeline_version': 1,
@@ -280,6 +324,7 @@ class Predictions:
         }
 
         # use mean of Co2 in evaluation for baseline
+        self.mean = float(mCo2)
         pred = np.full(len(test), mCo2)
         results = self.eval(pred, test)
 

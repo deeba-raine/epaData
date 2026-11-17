@@ -424,8 +424,7 @@ def importTraci(chem: str, map: str, name: str, df: pd.DataFrame) -> bool:
         nums = pd.to_numeric(row.iloc[0], errors='coerce').dropna()
 
         # delete version rows before pushing to avoid primary key collisions
-        table.Factor.query.filter_by(version=ver).delete()
-        db.session.commit()
+        table.Factor.query.filter_by(version=ver, mapping=chem).delete()
 
         for cat, n in nums.items():
             # skip CAS rows
