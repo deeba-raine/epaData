@@ -7,6 +7,7 @@ from . import tables as table
 from . import camApi as cam
 from pathlib import Path
 import pandas as pd
+import numpy as np
 import time
 import uuid
 import json
@@ -548,9 +549,99 @@ def predictCo2():
         return jsonify({"error": "Train the Models First"})
     return jsonify({'items': items, 'model': key})
 
-# @api.post('/sensitivity/oat')
-# def predictSteps():
-#     # initialize values
-#     key = request.form.get("model")
-#     record = request.form.get("baseline")
-#     mode = request.form.get("mode")
+@api.post('/sensitivity/oat')
+def predictSteps():
+    # initialize values
+    try:
+        key = request.form.get("model")
+        record = json.loads(request.form.get("baseline"))
+        targ = request.form.get("feature")
+        mode = request.form.get("mode")
+    except Exception:
+        return jsonify({"error": "You Have Missing/Faulty Arguments"})
+
+    # input validation
+    keys = ['mean', 'rf', 'linear']
+    if key not in keys:
+        return jsonify({"error": "Key Must be a Type of Model!"})
+    features = ['gross', 'heatInput', 'operatingTime', 'previousCo2', 'previousSo2', 'previousNox']
+    if targ not in features:
+        return jsonify({"error": "Feature Must Be One of The 6 Allowed! (gross, heat, opTime, preCo2, preSo2, and preNox)"})
+    if not isinstance(record.get(targ), (int, float)): return jsonify({"error": "Baseline Has No Value For That Feature"})
+
+    # split logic by mode
+    if mode == 'percent':
+        try:
+            # target feature changed +- by given value
+            val = float(request.form.get("percent"))
+            records = [{**record, targ: record[targ] * p} for p in [1-(val / 100), 1, 1+(val / 100)]]
+            items = runModel(key, records)
+        except Exception as e:
+            return jsonify({"error": str(e)})
+    else:
+        try:
+            # validate step entries
+            step = float(request.form.get("step"))
+            hi, lo = float(request.form.get("max")), float(request.form.get("min"))
+            if step <= 0 or lo > hi:
+                return jsonify({"error": "Your Arguments Are Invalid For Mode: Step (likely step is less than 1 or your min and max are swapped)"})
+            if (hi - lo) / step > 500: return jsonify({"error": "Too Many Points, Increase Step"})
+
+            # record building
+            nums = [float(x) for x in np.arange(lo, hi + step / 2, step)]
+            # add baseline if not in range()
+            if record[targ] not in nums:
+                nums.append(record[targ])
+            nums = sorted(nums)
+            records = [{**record, targ: x} for x in nums]
+            items = runModel(key, records)
+        except Exception as e:
+            return jsonify({"error": str(e)})
+    # return
+    if items is None:
+        return jsonify({"error": "Train the Models First"})
+
+    for r, i in zip(records, items): i['input'] = r[targ]; i['baseline'] = r[targ] == record[targ]
+    return jsonify({'items': items, 'model': key})
+
+@api.post('/sensitivity/scenarios')
+def _6step():
+    # input validation/initialization
+    try:
+        record = json.loads(request.form.get("baseline"))
+        key = request.form.get("model")
+    except Exception:
+        return jsonify({"error": "An Input is Missing or Baseline is Invalid Format"})
+    keys = ['mean', 'rf', 'linear']
+    if key not in keys:
+        return jsonify({"error": "Key Must be a Type of Model!"})
+
+    # create records from baseline
+    records = [
+        record,
+        {**record, 'gross': record['gross']*1.1 if record.get('gross') is not None else None},
+        {**record, 'heatInput': record['heatInput']*0.95 if record.get('heatInput') is not None else None},
+        {**record, 'fuel': 'Coal' if record.get('fuel') == 'Pipeline Natural Gas' else 'Pipeline Natural Gas'},
+        {**record, 'hasControls': not record.get('hasControls')},
+        {**record, 'gross': record['gross']*0.9 if record.get('gross') is not None else None, 'heatInput': record['heatInput']*0.9 if record.get('heatInput') is not None else None, 'fuel': 'Pipeline Natural Gas', 'hasControls': True}
+    ]
+    try:
+        items = runModel(key, records)
+    except Exception as e: return jsonify({"error": str(e)})
+    if items is None:
+        return jsonify({"error": "Train the Models First"})
+
+    baselinePrediction = items[0]['prediction']
+    scenerios = ["Baseline", "Gross load +10%", "Heat input −5%", "Fuel changed to natural gas", "Controls changed", "Combined high-efficiency"]
+    for i, scenerio in zip(items, scenerios):
+        predicted = i['prediction']
+        change = predicted - baselinePrediction
+
+        i['predicted'] = predicted
+        i['scenario'] = scenerio
+        i['change'] = change
+        i['percent'] = (
+            (change / baselinePrediction) * 100
+            if baselinePrediction != 0 else None
+        )
+    return jsonify({'items': items, 'model': key})
