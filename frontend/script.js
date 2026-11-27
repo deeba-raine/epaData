@@ -506,6 +506,7 @@ function createDataTable(config) {
 
 const viewTitles = {
     dashboard: "Dashboard",
+    predictions: "Predictions",
     search: "Search facilities",
     dbsearch: "Search database",
     datasets: "Datasets",
@@ -527,6 +528,9 @@ function showView(viewName) {
     }
     if (viewName === "datasets") {
         loadDatasets();
+    }
+    if (viewName === "predictions") {
+        renderPredictionCharts();
     }
 }
 
@@ -757,6 +761,251 @@ function updateChart(rows) {
     trendChart.data.datasets[1].data = emissionsData.map((entry) => entry.so2);
     trendChart.update();
 }
+
+/* ---------- predictions: synthetic demo visualizations ---------- */
+
+const predictionModels = {
+    baseline: { name: "Baseline", mae: 8.9, rmse: 12.2, r2: 0.62 },
+    linear: { name: "Linear Regression", mae: 6.7, rmse: 9.5, r2: 0.78 },
+    rf: { name: "Random Forest", mae: 4.8, rmse: 7.1, r2: 0.91 },
+    gb: { name: "Gradient Boosting", mae: 5.1, rmse: 7.6, r2: 0.89 }
+};
+const predictionActual = [18, 24, 29, 34, 39, 43, 47, 52, 58, 63, 68, 74, 79, 84, 91, 96];
+const predictionValues = {
+    baseline: [24, 26, 31, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84],
+    linear: [20, 22, 31, 32, 41, 40, 49, 50, 56, 65, 66, 76, 77, 86, 89, 98],
+    rf: [17, 25, 28, 35, 38, 44, 46, 53, 57, 62, 69, 73, 81, 82, 93, 94],
+    gb: [19, 23, 30, 33, 40, 42, 48, 51, 59, 64, 67, 75, 78, 85, 90, 97]
+};
+const sensitivityData = {
+    load: {
+        label: "Gross load (MWh)",
+        values: [500, 600, 700, 800, 900, 1000, 1100],
+        baseline: 800,
+        predictions: [42, 48, 55, 62, 69, 76, 83]
+    },
+    so2: {
+        label: "SO₂ emissions (tons)",
+        values: [10, 20, 30, 40, 50, 60, 70],
+        baseline: 40,
+        predictions: [48, 53, 58, 62, 67, 72, 77]
+    },
+    nox: {
+        label: "NOₓ emissions (tons)",
+        values: [5, 10, 15, 20, 25, 30, 35],
+        baseline: 20,
+        predictions: [50, 54, 59, 62, 66, 71, 75]
+    }
+};
+const scenarioLabels = ["Baseline", "Higher load", "Improved controls", "Lower fuel use", "Combined change"];
+const scenarioValues = [62, 75, 49, 54, 41];
+let predictionCharts = null;
+
+function predictionChartOptions(scales = {}) {
+    return {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+            legend: { position: "bottom", labels: { usePointStyle: true, padding: 16 } },
+            tooltip: {
+                callbacks: {
+                    label: (context) => `${context.dataset.label}: ${context.parsed.y.toFixed(1)}`
+                }
+            }
+        },
+        scales: {
+            x: { grid: { color: "rgba(38, 51, 47, 0.06)" } },
+            y: {
+                beginAtZero: true,
+                title: { display: true, text: "Emissions (tons)" },
+                grid: { color: "rgba(38, 51, 47, 0.08)" }
+            },
+            ...scales
+        }
+    };
+}
+
+function selectedPredictionModel() {
+    return document.getElementById("predictionModelSelect").value;
+}
+
+function updatePredictionSummary() {
+    const model = predictionModels[selectedPredictionModel()];
+    document.getElementById("predictionModelName").textContent = model.name;
+    document.getElementById("predictionMae").textContent = `${model.mae.toFixed(1)} tons`;
+    document.getElementById("predictionR2").textContent = model.r2.toFixed(2);
+}
+
+function updatePredictionScatter() {
+    const modelKey = selectedPredictionModel();
+    predictionCharts.scatter.data.datasets[0].data = predictionActual.map((actual, index) => ({
+        x: actual,
+        y: predictionValues[modelKey][index]
+    }));
+    predictionCharts.scatter.update();
+    updatePredictionSummary();
+}
+
+function updateSensitivityChart() {
+    const data = sensitivityData[document.getElementById("predictionFeatureSelect").value];
+    const baselineIndex = data.values.indexOf(data.baseline);
+    predictionCharts.sensitivity.data.labels = data.values;
+    predictionCharts.sensitivity.data.datasets[0].data = data.predictions;
+    predictionCharts.sensitivity.data.datasets[1].data = data.values.map((value, index) =>
+        index === baselineIndex ? data.predictions[index] : null
+    );
+    predictionCharts.sensitivity.options.scales.x.title = {
+        display: true,
+        text: data.label
+    };
+    predictionCharts.sensitivity.update();
+}
+
+function renderPredictionCharts() {
+    if (!predictionCharts) {
+        const modelNames = ["Baseline", "Linear Regression", "Random Forest", "Gradient Boosting"];
+        const modelKeys = ["baseline", "linear", "rf", "gb"];
+        const comparisonOptions = predictionChartOptions({
+            x: { grid: { display: false } },
+            y: { beginAtZero: true, title: { display: true, text: "Error (tons)" } },
+            r2: {
+                type: "linear",
+                position: "right",
+                min: 0,
+                max: 1,
+                title: { display: true, text: "R²" },
+                grid: { drawOnChartArea: false }
+            }
+        });
+        comparisonOptions.scales.x = { grid: { display: false } };
+        predictionCharts = {
+            comparison: new Chart(document.getElementById("predictionComparisonChart"), {
+                type: "bar",
+                data: {
+                    labels: modelNames,
+                    datasets: [
+                        {
+                            label: "MAE",
+                            data: modelKeys.map((key) => predictionModels[key].mae),
+                            backgroundColor: "#356ae6",
+                            yAxisID: "y"
+                        },
+                        {
+                            label: "RMSE",
+                            data: modelKeys.map((key) => predictionModels[key].rmse),
+                            backgroundColor: "#149b8a",
+                            yAxisID: "y"
+                        },
+                        {
+                            type: "line",
+                            label: "R²",
+                            data: modelKeys.map((key) => predictionModels[key].r2),
+                            borderColor: "#e69a36",
+                            backgroundColor: "#e69a36",
+                            pointRadius: 4,
+                            yAxisID: "r2"
+                        }
+                    ]
+                },
+                options: comparisonOptions
+            }),
+            scatter: new Chart(document.getElementById("predictionScatterChart"), {
+                type: "scatter",
+                data: {
+                    datasets: [
+                        {
+                            label: "Test samples",
+                            data: [],
+                            backgroundColor: "#356ae6",
+                            pointRadius: 5
+                        },
+                        {
+                            type: "line",
+                            label: "Perfect prediction",
+                            data: [{ x: 0, y: 0 }, { x: 105, y: 105 }],
+                            borderColor: "#e69a36",
+                            borderDash: [6, 5],
+                            pointRadius: 0,
+                            borderWidth: 2
+                        }
+                    ]
+                },
+                options: predictionChartOptions({
+                    x: {
+                        min: 0,
+                        max: 105,
+                        title: { display: true, text: "Actual emissions (tons)" }
+                    },
+                    y: {
+                        min: 0,
+                        max: 105,
+                        title: { display: true, text: "Predicted emissions (tons)" }
+                    }
+                })
+            }),
+            sensitivity: new Chart(document.getElementById("predictionSensitivityChart"), {
+                type: "line",
+                data: {
+                    labels: [],
+                    datasets: [
+                        {
+                            label: "Predicted output (tons)",
+                            data: [],
+                            borderColor: "#8161d8",
+                            backgroundColor: "#8161d8",
+                            pointRadius: 4,
+                            tension: 0.2
+                        },
+                        {
+                            label: "Baseline input",
+                            data: [],
+                            showLine: false,
+                            backgroundColor: "#e69a36",
+                            pointBackgroundColor: "#e69a36",
+                            pointStyle: "rectRot",
+                            pointRadius: 7
+                        }
+                    ]
+                },
+                options: predictionChartOptions({
+                    x: { title: { display: true, text: "Input feature" } }
+                })
+            }),
+            scenarios: new Chart(document.getElementById("predictionScenarioChart"), {
+                type: "bar",
+                data: {
+                    labels: scenarioLabels,
+                    datasets: [{
+                        label: "Predicted emissions (tons)",
+                        data: scenarioValues,
+                        backgroundColor: ["#356ae6", "#e69a36", "#149b8a", "#8161d8", "#2b9ac1"]
+                    }]
+                },
+                options: predictionChartOptions({
+                    x: { grid: { display: false } }
+                })
+            })
+        };
+        predictionCharts.scenarios.options.plugins.tooltip.callbacks.label = (context) => {
+            const change = ((context.parsed.y - scenarioValues[0]) / scenarioValues[0]) * 100;
+            const delta = context.dataIndex === 0 ? "Baseline" : `${change > 0 ? "+" : ""}${change.toFixed(1)}% vs. baseline`;
+            return `${context.parsed.y} tons (${delta})`;
+        };
+    }
+
+    updatePredictionScatter();
+    updateSensitivityChart();
+    Object.values(predictionCharts).forEach((chart) => chart.resize());
+}
+
+document.getElementById("predictionModelSelect").addEventListener("change", updatePredictionScatter);
+document.getElementById("predictionFeatureSelect").addEventListener("change", updateSensitivityChart);
+document.getElementById("resetPredictions").addEventListener("click", () => {
+    document.getElementById("predictionModelSelect").value = "rf";
+    document.getElementById("predictionFeatureSelect").value = "load";
+    updatePredictionScatter();
+    updateSensitivityChart();
+});
 
 /* ---------- dashboard: buttons ---------- */
 

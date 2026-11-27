@@ -13,6 +13,7 @@
         <div class="brand">epaData<small>Emissions explorer</small></div>
         <nav id="sideNav">
             <button type="button" data-view="dashboard" class="active">Dashboard</button>
+            <button type="button" data-view="predictions">Predictions</button>
             <button type="button" data-view="search">Search facilities</button>
             <button type="button" data-view="dbsearch">Search database</button>
             <!-- NEW: dataset list (back end: /searchDatasets) -->
@@ -95,6 +96,68 @@
                     </div>
                     <p class="muted" id="dashCount"></p>
                 </section>
+            </section>
+
+            <!-- PREDICTIONS -->
+            <section class="view" id="view-predictions" hidden>
+                <header>
+                    <h2>Emissions predictions</h2>
+                    <p class="muted">Explore model performance, test predictions, input sensitivity and what-if scenarios.</p>
+                </header>
+                <section class="prediction-notice" role="note">
+                    <strong>Demo data:</strong> These values are synthetic examples for layout and exploration only.
+                    They are not trained on your imported records and are not real EPA predictions.
+                </section>
+                <ul class="kpis prediction-kpis">
+                    <li><span>Selected model</span><strong id="predictionModelName">Random Forest</strong></li>
+                    <li><span>Test MAE (demo)</span><strong id="predictionMae">4.8 tons</strong></li>
+                    <li><span>Test R² (demo)</span><strong id="predictionR2">0.91</strong></li>
+                </ul>
+                <section class="panel prediction-controls">
+                    <label for="predictionModelSelect">Model for actual vs. predicted</label>
+                    <select id="predictionModelSelect">
+                        <option value="rf">Random Forest</option>
+                        <option value="linear">Linear Regression</option>
+                        <option value="gb">Gradient Boosting</option>
+                        <option value="baseline">Baseline</option>
+                    </select>
+                    <label for="predictionFeatureSelect">Sensitivity input</label>
+                    <select id="predictionFeatureSelect">
+                        <option value="load">Gross load (MWh)</option>
+                        <option value="so2">SO₂ emissions (tons)</option>
+                        <option value="nox">NOₓ emissions (tons)</option>
+                    </select>
+                    <button type="button" id="resetPredictions" class="secondary-button">Reset demo</button>
+                </section>
+                <div class="prediction-grid">
+                    <section class="panel">
+                        <div class="chart-heading">
+                            <div><h4>1. Model comparison</h4><p>MAE and RMSE (tons) and R² across all four models</p></div>
+                            <span class="chart-source">Synthetic</span>
+                        </div>
+                        <div class="prediction-chart-container"><canvas id="predictionComparisonChart" role="img" aria-label="Comparison of four prediction models"></canvas></div>
+                    </section>
+                    <section class="panel">
+                        <div class="chart-heading">
+                            <div><h4>2. Actual vs. predicted</h4><p>Test-set predictions for the selected model</p></div>
+                        </div>
+                        <div class="prediction-chart-container"><canvas id="predictionScatterChart" role="img" aria-label="Actual versus predicted emissions"></canvas></div>
+                        <p class="muted">Points closer to the diagonal indicate more accurate predictions.</p>
+                    </section>
+                    <section class="panel">
+                        <div class="chart-heading">
+                            <div><h4>3. Sensitivity curve</h4><p>Predicted emissions while changing one input</p></div>
+                        </div>
+                        <div class="prediction-chart-container"><canvas id="predictionSensitivityChart" role="img" aria-label="Input feature sensitivity curve"></canvas></div>
+                        <p class="muted">The highlighted point is the baseline input; other inputs are held constant.</p>
+                    </section>
+                    <section class="panel">
+                        <div class="chart-heading">
+                            <div><h4>4. Scenario comparison</h4><p>Illustrative baseline and what-if scenarios</p></div>
+                        </div>
+                        <div class="prediction-chart-container"><canvas id="predictionScenarioChart" role="img" aria-label="Predicted emissions by scenario"></canvas></div>
+                    </section>
+                </div>
             </section>
 
             <!-- SEARCH -->
