@@ -13,6 +13,7 @@
         <div class="brand">epaData<small>Emissions explorer</small></div>
         <nav id="sideNav">
             <button type="button" data-view="dashboard" class="active">Dashboard</button>
+            <button type="button" data-view="analysis">Analysis lab</button>
             <button type="button" data-view="predictions">Predictions</button>
             <button type="button" data-view="search">Search facilities</button>
             <button type="button" data-view="dbsearch">Search database</button>
@@ -158,6 +159,64 @@
                         <div class="prediction-chart-container"><canvas id="predictionScenarioChart" role="img" aria-label="Predicted emissions by scenario"></canvas></div>
                     </section>
                 </div>
+            </section>
+
+            <!-- PHASE 2 ANALYSIS DEMO -->
+            <section class="view" id="view-analysis" hidden>
+                <header>
+                    <h2>Analysis lab</h2>
+                    <p class="muted">Explore synthetic emissions data with filters, indicators, statistics, comparisons, impact estimates, model demos and charts.</p>
+                </header>
+                <section class="prediction-notice" role="note">
+                    <strong>Frontend demo:</strong> Analysis uses synthetic records and illustrative TRACI factors.
+                    Nothing here is an official EPA result, a trained model, or a measured environmental impact.
+                </section>
+                <section class="panel">
+                    <div class="table-heading">
+                        <h4>Dataset and filters</h4>
+                        <div class="table-actions">
+                            <button type="button" id="analysisApplyFilters" class="primary-button">Apply filters</button>
+                            <button type="button" id="analysisResetFilters" class="secondary-button">Reset filters</button>
+                        </div>
+                    </div>
+                    <form id="analysisFilters" class="analysis-filter-grid">
+                        <label>Demo dataset
+                            <select name="dataset" id="analysisDataset">
+                                <option value="campd-demo">CAMPD sample (synthetic)</option>
+                                <option value="scenario-demo">Scenario sample (synthetic)</option>
+                            </select>
+                        </label>
+                        <label>From year <select name="fromYear" id="analysisFromYear"></select></label>
+                        <label>To year <select name="toYear" id="analysisToYear"></select></label>
+                        <label>State <select name="state" id="analysisState"><option value="">All states</option></select></label>
+                        <label>Facility <select name="facility" id="analysisFacility"><option value="">All facilities</option></select></label>
+                        <label>Unit <select name="unit" id="analysisUnit"><option value="">All units</option></select></label>
+                        <label>Fuel <select name="fuel" id="analysisFuel"><option value="">All fuels</option></select></label>
+                        <label>Unit type <select name="unitType" id="analysisUnitType"><option value="">All unit types</option></select></label>
+                        <label>Control <select name="control" id="analysisControl"><option value="">Any controls</option><option value="yes">Has controls</option><option value="no">No controls</option></select></label>
+                        <label>Program code <select name="program" id="analysisProgram"><option value="">All programs</option></select></label>
+                        <label>Min. operating hours <input name="minOperatingTime" id="analysisMinOperating" type="number" min="0" step="100" placeholder="No minimum"></label>
+                        <label>Min. gross load (MWh) <input name="minGrossLoad" id="analysisMinGross" type="number" min="0" step="1000" placeholder="No minimum"></label>
+                    </form>
+                    <div class="analysis-saved-row">
+                        <label>Saved demo analyses
+                            <select id="analysisSavedSelect"><option value="">Choose a saved analysis</option></select>
+                        </label>
+                        <button type="button" id="analysisLoadSaved" class="secondary-button">Load</button>
+                        <button type="button" id="analysisSaveCurrent" class="secondary-button">Save current filters</button>
+                        <span id="analysisFilterStatus" class="muted" aria-live="polite"></span>
+                    </div>
+                </section>
+                <nav class="analysis-tabs" aria-label="Analysis tools">
+                    <button type="button" class="active" data-analysis-tab="overview">Overview</button>
+                    <button type="button" data-analysis-tab="statistics">Statistics</button>
+                    <button type="button" data-analysis-tab="compare">Compare</button>
+                    <button type="button" data-analysis-tab="impact">TRACI impact</button>
+                    <button type="button" data-analysis-tab="models">Models &amp; predictions</button>
+                    <button type="button" data-analysis-tab="scenarios">Sensitivity &amp; scenarios</button>
+                    <button type="button" data-analysis-tab="charts">Charts &amp; exports</button>
+                </nav>
+                <div id="analysisContent" aria-live="polite"></div>
             </section>
 
             <!-- SEARCH -->
@@ -466,5 +525,6 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="script.js"></script>
 <script src="explorer.js"></script>
+<script src="analysisDemo.js"></script>
 </body>
 </html>

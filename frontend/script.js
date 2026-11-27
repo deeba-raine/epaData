@@ -506,6 +506,7 @@ function createDataTable(config) {
 
 const viewTitles = {
     dashboard: "Dashboard",
+    analysis: "Analysis lab",
     predictions: "Predictions",
     search: "Search facilities",
     dbsearch: "Search database",
@@ -532,6 +533,7 @@ function showView(viewName) {
     if (viewName === "predictions") {
         renderPredictionCharts();
     }
+    window.dispatchEvent(new CustomEvent("epa:viewchange", { detail: viewName }));
 }
 
 document.getElementById("sideNav").addEventListener("click", (event) => {
