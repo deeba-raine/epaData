@@ -28,12 +28,12 @@
         so2Intensity: { label: "SO₂ intensity", unit: "short tons/MWh" },
         noxIntensity: { label: "NOₓ intensity", unit: "short tons/MWh" },
         heatRate: { label: "Heat rate", unit: "Btu/kWh" },
-        co2Yoy: { label: "CO₂ year-over-year change", unit: "short tons" },
-        co2YoyPct: { label: "CO₂ year-over-year change", unit: "%" },
-        so2Yoy: { label: "SO₂ year-over-year change", unit: "short tons" },
-        so2YoyPct: { label: "SO₂ year-over-year change", unit: "%" },
-        noxYoy: { label: "NOₓ year-over-year change", unit: "short tons" },
-        noxYoyPct: { label: "NOₓ year-over-year change", unit: "%" },
+        co2Yoy: { label: "CO₂ year-over-year absolute change", unit: "short tons" },
+        co2YoyPct: { label: "CO₂ year-over-year percentage change", unit: "%" },
+        so2Yoy: { label: "SO₂ year-over-year absolute change", unit: "short tons" },
+        so2YoyPct: { label: "SO₂ year-over-year percentage change", unit: "%" },
+        noxYoy: { label: "NOₓ year-over-year absolute change", unit: "short tons" },
+        noxYoyPct: { label: "NOₓ year-over-year percentage change", unit: "%" },
         utilization: { label: "Operating utilization", unit: "%" }
     };
     const derivedDefinitions = {
@@ -49,11 +49,13 @@
         noxYoyPct: "(Current-year NOₓ − previous-year NOₓ) ÷ previous-year NOₓ × 100",
         utilization: "Operating hours ÷ 8,760 × 100"
     };
-    const factors = [
+    const demoFactors = [
         { pollutant: "co2", medium: "air", category: "Global warming", version: "TRACI 2.2", value: 1, unit: "kg CO₂-eq/kg CO₂" },
         { pollutant: "so2", medium: "air", category: "Acidification", version: "TRACI 2.2", value: 1, unit: "kg SO₂-eq/kg SO₂" },
         { pollutant: "nox", medium: "air", category: "Eutrophication", version: "TRACI 2.2", value: 0.13, unit: "kg N-eq/kg NOₓ" }
     ];
+    let factors = demoFactors;
+    let usingUploadedFactors = false;
     const modelInfo = {
         mean: { name: "Mean baseline", parameters: "Predicts the training-period mean", features: ["training-period mean"], mae: 12400, rmse: 15800, r2: 0.34 },
         linear: { name: "Linear Regression", parameters: "Intercept; numeric and one-hot encoded features", features: ["previous-year CO₂, SO₂ and NOₓ", "gross load", "heat input", "operating time", "fuel", "unit type", "state", "controls", "calendar year", "unit characteristics"], mae: 7900, rmse: 10100, r2: 0.71 },
@@ -101,6 +103,97 @@
         if (value === null || value === undefined || value === "") return Number.NaN;
         const parsed = Number(value);
         return Number.isFinite(parsed) ? parsed : Number.NaN;
+    }
+
+    function parseCsv(text) {
+        const rows = [];
+        let row = [];
+        let cell = "";
+        let quoted = false;
+        let afterQuote = false;
+        for (let index = 0; index < text.length; index++) {
+            const character = text[index];
+            if (quoted) {
+                if (character === '"' && text[index + 1] === '"') {
+                    cell += '"';
+                    index++;
+                } else if (character === '"') {
+                    quoted = false;
+                    afterQuote = true;
+                } else {
+                    cell += character;
+                }
+                continue;
+            }
+            if (afterQuote && character !== "," && character !== "\r" && character !== "\n" && !/\s/.test(character)) {
+                throw new Error("Unexpected content after a quoted CSV value.");
+            }
+            if (character === '"') {
+                if (cell.trim()) throw new Error("Unexpected quote in a CSV value.");
+                cell = "";
+                quoted = true;
+                afterQuote = false;
+            } else if (character === ",") {
+                row.push(cell.trim());
+                cell = "";
+                afterQuote = false;
+            } else if (character === "\r" || character === "\n") {
+                if (character === "\r" && text[index + 1] === "\n") index++;
+                row.push(cell.trim());
+                if (row.some((value) => value !== "")) rows.push(row);
+                row = [];
+                cell = "";
+                afterQuote = false;
+            } else if (!afterQuote) {
+                cell += character;
+            }
+        }
+        if (quoted) throw new Error("A quoted CSV value is not closed.");
+        row.push(cell.trim());
+        if (row.some((value) => value !== "")) rows.push(row);
+        return rows;
+    }
+
+    function parseImpactFactorsCsv(text) {
+        const rows = parseCsv(text);
+        if (rows.length < 2) throw new Error("The CSV must include a header and at least one factor row.");
+        const headers = rows[0].map((header) => header.replace(/^\uFEFF/, "").toLowerCase());
+        const required = ["pollutant", "medium", "category", "version", "value", "unit"];
+        const indexes = {};
+        headers.forEach((header, index) => {
+            if (required.includes(header)) {
+                if (Object.prototype.hasOwnProperty.call(indexes, header)) {
+                    throw new Error(`The "${header}" column appears more than once.`);
+                }
+                indexes[header] = index;
+            }
+        });
+        const missing = required.filter((header) => !Object.prototype.hasOwnProperty.call(indexes, header));
+        if (missing.length) throw new Error(`Missing CSV column(s): ${missing.join(", ")}.`);
+        const seen = new Set();
+        const parsedFactors = rows.slice(1).map((cells, rowIndex) => {
+            const line = rowIndex + 2;
+            if (cells.length !== headers.length) throw new Error(`CSV row ${line} has the wrong number of columns.`);
+            const factor = Object.fromEntries(required.map((header) => [header, cells[indexes[header]]]));
+            factor.pollutant = factor.pollutant.toLowerCase();
+            factor.medium = factor.medium.toLowerCase();
+            factor.value = Number(factor.value);
+            if (!["co2", "so2", "nox"].includes(factor.pollutant)) {
+                throw new Error(`CSV row ${line}: pollutant must be co2, so2, or nox.`);
+            }
+            if (factor.medium !== "air") throw new Error(`CSV row ${line}: medium must be air.`);
+            if (!factor.category || !factor.version || !factor.unit) {
+                throw new Error(`CSV row ${line}: category, version, and unit are required.`);
+            }
+            if (!Number.isFinite(factor.value) || factor.value < 0) {
+                throw new Error(`CSV row ${line}: value must be a non-negative number.`);
+            }
+            const key = `${factor.pollutant}|${factor.medium}|${factor.category}|${factor.version}`;
+            if (seen.has(key)) throw new Error(`CSV row ${line} duplicates a pollutant, medium, category, and version.`);
+            seen.add(key);
+            return factor;
+        });
+        return parsedFactors;
     }
 
     function divide(numerator, denominator) {
@@ -153,6 +246,10 @@
             so2: Math.round(heatInput * (facility.fuel === "Natural Gas" ? 0.000018 : 0.00031)),
             nox: Math.round(heatInput * (facility.fuel === "Natural Gas" ? 0.00012 : 0.00019))
         };
+        if (facilityIndex === 2 && unitIndex === 1 && year === 2024) {
+            record.co2 = Math.round(record.co2 * 2.8);
+            record.syntheticAnomaly = true;
+        }
         if (facilityIndex === 2 && unitIndex === 1 && year === 2020) record.co2 = null;
         if (facilityIndex === 4 && unitIndex === 0 && year === 2021) record.heatInput = null;
         if (facilityIndex === 5 && unitIndex === 1 && year === 2022) record.operatingTime = null;
@@ -385,6 +482,7 @@
         const result = {
             count: valid.length,
             missing: values.length - valid.length,
+            sum: valid.length ? valid.reduce((total, value) => total + value, 0) : Number.NaN,
             min: valid.length ? valid[0] : Number.NaN,
             max: valid.length ? valid[valid.length - 1] : Number.NaN,
             mean: mean(valid),
@@ -396,6 +494,25 @@
         result.iqr = result.q3 - result.q1;
         result.percentiles = Object.fromEntries(percentiles.map((percentile) => [String(percentile), quantile(valid, percentile / 100)]));
         return result;
+    }
+
+    function boxPlotSummary(values) {
+        const valid = values.filter(Number.isFinite).sort((a, b) => a - b);
+        const q1 = quantile(valid, 0.25);
+        const median = quantile(valid, 0.5);
+        const q3 = quantile(valid, 0.75);
+        const iqr = q3 - q1;
+        const lowerFence = q1 - 1.5 * iqr;
+        const upperFence = q3 + 1.5 * iqr;
+        const inliers = valid.filter((value) => value >= lowerFence && value <= upperFence);
+        return {
+            min: valid.length ? valid[0] : Number.NaN,
+            max: valid.length ? valid[valid.length - 1] : Number.NaN,
+            q1, median, q3, iqr, lowerFence, upperFence,
+            lowerWhisker: inliers.length ? inliers[0] : Number.NaN,
+            upperWhisker: inliers.length ? inliers[inliers.length - 1] : Number.NaN,
+            outliers: valid.filter((value) => value < lowerFence || value > upperFence)
+        };
     }
 
     function groupsBy(rows, getGroup) {
@@ -429,6 +546,7 @@
         const headers = [
             { key: "group", label: selectedGroup === "none" ? "Group" : selectedGroup },
             { key: "count", label: "Count" }, { key: "missing", label: "Missing" },
+            { key: "sum", label: `Sum (${numericFields[state.stats.variable].unit})`, format: number },
             { key: "min", label: "Min", format: number }, { key: "max", label: "Max", format: number },
             { key: "mean", label: "Mean", format: number }, { key: "median", label: "Median", format: number },
             { key: "std", label: "Std dev", format: number }, { key: "q1", label: "Q1", format: number },
@@ -447,7 +565,35 @@
             <p class="muted" id="percentileHelp">Enter comma-separated values from 0 to 100. Selected variable unit: ${escapeHtml(numericFields[state.stats.variable].unit)}.</p>
             <p class="analysis-interpretation">${escapeHtml(`${validSummary.count} non-missing values; mean ${number(validSummary.mean)} and median ${number(validSummary.median)} ${numericFields[state.stats.variable].unit}. Results are descriptive and do not establish cause.`)}</p>
             ${resultButtons()}${table(headers, tableRows)}
+            ${renderOutlierSummary()}
         </section>`;
+    }
+
+    function renderOutlierSummary() {
+        const variable = state.stats.variable;
+        const values = state.filtered.map((row) => metric(row, variable));
+        const summary = boxPlotSummary(values);
+        const outliers = state.filtered.map((row) => ({
+            facility: row.facility, unit: row.unit, state: row.state, year: row.year,
+            value: metric(row, variable)
+        })).filter((row) => Number.isFinite(row.value) &&
+            (row.value < summary.lowerFence || row.value > summary.upperFence))
+            .sort((a, b) => Math.abs(b.value - summary.median) - Math.abs(a.value - summary.median));
+        const displayed = outliers.slice(0, 12);
+        if (state.lastResult.kind === "statistics") {
+            state.lastResult.outliers = displayed;
+            state.lastResult.outlierMethod = "Tukey 1.5×IQR fences";
+        }
+        return `<div class="analysis-subsection">
+            <h4>Potential outliers · ${escapeHtml(numericFields[variable].label)}</h4>
+            <p class="muted">Tukey rule: values below Q1 − 1.5×IQR or above Q3 + 1.5×IQR are flagged for review. The demo includes a deliberately injected synthetic spike so the screening workflow can be explored; this is not proof of an error.</p>
+            <div class="analysis-callout">Lower fence: ${number(summary.lowerFence)} · Upper fence: ${number(summary.upperFence)} ${escapeHtml(numericFields[variable].unit)} · ${outliers.length} flagged record(s).</div>
+            ${table([
+                { key: "facility", label: "Facility" }, { key: "unit", label: "Unit" },
+                { key: "state", label: "State" }, { key: "year", label: "Year" },
+                { key: "value", label: numericFields[variable].label, format: number }
+            ], displayed, "No values exceed the 1.5×IQR fences.")}
+        </div>`;
     }
 
     function parsePercentiles(value) {
@@ -529,8 +675,20 @@
     }
 
     function renderImpact() {
-        const selectedFactor = factors.find((factor) => factor.pollutant === state.impact.pollutant &&
-            factor.category === state.impact.category && factor.version === state.impact.version && factor.medium === "air");
+        const airFactors = factors.filter((factor) => factor.medium === "air");
+        const unique = (values) => [...new Set(values)];
+        const pollutantValues = unique(airFactors.map((factor) => factor.pollutant));
+        if (!pollutantValues.includes(state.impact.pollutant)) state.impact.pollutant = pollutantValues[0];
+        const categoryValues = unique(airFactors
+            .filter((factor) => factor.pollutant === state.impact.pollutant)
+            .map((factor) => factor.category));
+        if (!categoryValues.includes(state.impact.category)) state.impact.category = categoryValues[0];
+        const versionValues = unique(airFactors
+            .filter((factor) => factor.pollutant === state.impact.pollutant && factor.category === state.impact.category)
+            .map((factor) => factor.version));
+        if (!versionValues.includes(state.impact.version)) state.impact.version = versionValues[0];
+        const selectedFactor = airFactors.find((factor) => factor.pollutant === state.impact.pollutant &&
+            factor.category === state.impact.category && factor.version === state.impact.version);
         const aggregationKeys = { facility: "facility", unit: "unit", state: "state", fuel: "fuel", year: "year" };
         const pollutantLabels = { co2: "CO₂", so2: "SO₂", nox: "NOₓ" };
         const groups = new Map();
@@ -559,24 +717,33 @@
             pollutant: state.impact.pollutant, category: state.impact.category,
             traciVersion: state.impact.version, factor: selectedFactor || null
         });
-        const categories = ["Global warming", "Acidification", "Eutrophication"];
         const options = (values, selected) => values.map((value) =>
             `<option${value === selected ? " selected" : ""}>${escapeHtml(value)}</option>`
         ).join("");
         return `<section class="panel"><h4>TRACI impact estimate</h4>
+            <div class="analysis-factor-upload">
+                <div>
+                    <strong>${usingUploadedFactors ? "Your uploaded TRACI factors are active" : "Using illustrative demo factors"}</strong>
+                    <p class="muted">Upload a CSV with columns: pollutant, medium, category, version, value, unit. Uploads stay in this browser tab.</p>
+                </div>
+                <input type="file" id="impactFactorFile" accept=".csv,text/csv" hidden>
+                <button type="button" class="secondary-button" data-action="choose-impact-factors">Upload TRACI CSV</button>
+                <button type="button" class="secondary-button" data-action="download-impact-template">Download CSV template</button>
+                ${usingUploadedFactors ? '<button type="button" class="secondary-button" data-action="reset-impact-factors">Restore demo factors</button>' : ""}
+            </div>
             <form class="analysis-inline-form" data-analysis-form="impact">
-                <label>Pollutant<select name="pollutant">${options(["co2", "so2", "nox"], state.impact.pollutant)}</select></label>
-                <label>Impact category<select name="category">${options(categories, state.impact.category)}</select></label>
-                <label>TRACI version<select name="version">${options(["TRACI 2.2", "TRACI 2.1"], state.impact.version)}</select></label>
+                <label>Pollutant<select name="pollutant">${options(pollutantValues, state.impact.pollutant)}</select></label>
+                <label>Impact category<select name="category">${options(categoryValues, state.impact.category)}</select></label>
+                <label>TRACI version<select name="version">${options(versionValues, state.impact.version)}</select></label>
                 <label>Aggregate by<select name="aggregate">${options(["facility", "unit", "state", "fuel", "year"], state.impact.aggregate)}</select></label>
                 <label class="analysis-checkbox"><input type="checkbox" name="perMWh" id="impactPerMwh"${state.impact.perMWh === "on" ? " checked" : ""}> Show per-MWh intensity</label>
                 <button class="primary-button" type="submit">Calculate impact</button>
             </form>
             <p class="analysis-disclaimer"><strong>Potential impact, not measured harm.</strong> Impact results are illustrative, category-specific estimates, not evidence of local environmental or human-health damage.</p>
-            <p class="muted">Demo factors are synthetic. Conversion: short tons × 907.18474 = kilograms. Factors are looked up exactly by pollutant, air medium, category and version; categories are never mixed.</p>
+            <p class="muted">${usingUploadedFactors ? "Uploaded factors are user-provided and have not been independently verified." : "Demo factors are synthetic."} Conversion: short tons × 907.18474 = kilograms. Factors are looked up exactly by pollutant, air medium, category and version; categories are never mixed.</p>
             ${selectedFactor
-                ? `<div class="analysis-callout">Matched demo factor: ${pollutantLabels[selectedFactor.pollutant]} · ${selectedFactor.medium} · ${selectedFactor.category} · ${selectedFactor.version} = ${selectedFactor.value} ${selectedFactor.unit}. ${missingMass} record(s) were skipped because mass is missing.</div>`
-                : `<div class="analysis-callout warning">No exact demo factor for ${pollutantLabels[state.impact.pollutant]} / air / ${escapeHtml(state.impact.category)} / ${escapeHtml(state.impact.version)}. All records were skipped; no substitute factor was used.</div>`}
+                ? `<div class="analysis-callout">Matched ${usingUploadedFactors ? "uploaded" : "demo"} factor: ${pollutantLabels[selectedFactor.pollutant]} · ${selectedFactor.medium} · ${escapeHtml(selectedFactor.category)} · ${escapeHtml(selectedFactor.version)} = ${selectedFactor.value} ${escapeHtml(selectedFactor.unit)}. ${missingMass} record(s) were skipped because mass is missing.</div>`
+                : `<div class="analysis-callout warning">No exact factor for ${pollutantLabels[state.impact.pollutant]} / air / ${escapeHtml(state.impact.category)} / ${escapeHtml(state.impact.version)}. All records were skipped; no substitute factor was used.</div>`}
             ${resultButtons()}${table([
                 { key: "group", label: "Group" },
                 { key: "impact", label: selectedFactor ? selectedFactor.unit : "Impact (no matching factor)", format: number },
@@ -611,6 +778,38 @@
         return { count: residuals.length, mae, rmse, r2: total ? 1 - unexplained / total : Number.NaN, mape };
     }
 
+    function classificationMetrics(classifier, trainingRows, sampleRows, threshold) {
+        if (!Number.isFinite(threshold)) {
+            return {
+                count: 0, truePositive: 0, trueNegative: 0, falsePositive: 0, falseNegative: 0,
+                accuracy: Number.NaN, precision: Number.NaN, recall: Number.NaN, f1: Number.NaN
+            };
+        }
+        const trainingLabels = trainingRows.map((row) => toNumber(row.co2))
+            .filter(Number.isFinite).map((value) => value >= threshold);
+        const majorityPositive = trainingLabels.filter(Boolean).length >= trainingLabels.filter((value) => !value).length;
+        const actualRows = sampleRows.filter((row) => Number.isFinite(toNumber(row.co2)));
+        let truePositive = 0;
+        let trueNegative = 0;
+        let falsePositive = 0;
+        let falseNegative = 0;
+        actualRows.forEach((row) => {
+            const actual = toNumber(row.co2) >= threshold;
+            const predicted = classifier === "majority"
+                ? majorityPositive
+                : modelPrediction(row, "rf") >= threshold;
+            if (actual && predicted) truePositive++;
+            else if (!actual && !predicted) trueNegative++;
+            else if (predicted) falsePositive++;
+            else falseNegative++;
+        });
+        const accuracy = divide(truePositive + trueNegative, actualRows.length);
+        const precision = divide(truePositive, truePositive + falsePositive);
+        const recall = divide(truePositive, truePositive + falseNegative);
+        const f1 = divide(2 * precision * recall, precision + recall);
+        return { count: actualRows.length, truePositive, trueNegative, falsePositive, falseNegative, accuracy, precision, recall, f1 };
+    }
+
     function renderModels() {
         const rows = state.filtered;
         const residualRows = rows.map((row) => ({
@@ -621,13 +820,27 @@
         const trainingRows = rows.filter((row) => row.year <= 2021);
         const validationRows = rows.filter((row) => row.year === 2022);
         const testRows = rows.filter((row) => row.year >= 2023);
+        const classThreshold = quantile(trainingRows.map((row) => toNumber(row.co2)), 0.5);
+        const classificationResults = [
+            { name: "Majority-class baseline", description: "Always predicts the majority training class", key: "majority" },
+            { name: "Random-forest score rule", description: "Thresholds the synthetic RF-style emissions score", key: "rule" }
+        ].map((classifier) => ({
+            ...classifier,
+            train: classificationMetrics(classifier.key, trainingRows, trainingRows, classThreshold),
+            validation: classificationMetrics(classifier.key, trainingRows, validationRows, classThreshold),
+            test: classificationMetrics(classifier.key, trainingRows, testRows, classThreshold)
+        }));
         const allResults = Object.entries(modelInfo).map(([key, info]) => ({
             key, ...info,
             train: predictionMetrics(key, trainingRows),
             validation: predictionMetrics(key, validationRows),
             test: predictionMetrics(key, testRows)
         }));
-        setResult("model-results", allResults, { selectedModel: state.model });
+        setResult("model-results", allResults, {
+            selectedModel: state.model,
+            classificationResults,
+            classificationThreshold: classThreshold
+        });
         const modelOptions = Object.entries(modelInfo).map(([key, info]) =>
             `<option value="${key}"${state.model === key ? " selected" : ""}>${escapeHtml(info.name)}</option>`
         ).join("");
@@ -643,6 +856,16 @@
                 { key: "test", label: "Test n · MAE · RMSE · R² · MAPE", format: (value) => `${value.count} · ${number(value.mae)} · ${number(value.rmse)} · ${number(value.r2)} · ${number(value.mape)}%` },
                 { key: "parameters", label: "Example parameters" }
             ], allResults)}
+        </section>
+        <section class="panel"><h4>Classification demo · high vs. lower CO₂</h4>
+            <p class="muted">High-emission means at or above the training-period median (${number(classThreshold)} short tons). The median is derived from training rows only. The second row is a transparent score-threshold demonstration, not a trained classifier.</p>
+            ${table([
+                { key: "name", label: "Demo classifier" },
+                { key: "train", label: "Train · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` },
+                { key: "validation", label: "Validation · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` },
+                { key: "test", label: "Test · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` }
+            ], classificationResults)}
+            <p class="analysis-disclaimer">Class metrics use synthetic data and a fixed training-derived threshold. They are illustrative only.</p>
         </section>
         <section class="panel"><h4>Example training feature ranges</h4>
             <p class="muted">Synthetic minima and maxima for numeric features in the training period. Categorical variables use encoded categories, not numeric ranges.</p>
@@ -749,6 +972,7 @@
             <p class="muted">Baseline unit: ${escapeHtml(baseline?.unit || "No filtered unit")} · training range ${number(low)}–${number(high)}. Points outside this range are flagged.</p>
             ${resultButtons()}
             <div class="analysis-chart-wrap"><canvas id="sensitivityDemoChart" aria-label="One-at-a-time sensitivity curve" role="img"></canvas></div>
+            <button type="button" class="secondary-button" data-export="image" data-chart-id="sensitivityDemoChart">Download sensitivity image</button>
             ${table([
                 { key: "input", label: numericFields[state.scenario.feature].label, format: number },
                 { key: "prediction", label: "Predicted CO₂ (tons)", format: number },
@@ -759,6 +983,7 @@
         <section class="panel"><h4>What-if scenario comparison</h4>
             <p class="muted">Gross load +10%, heat input −5%, category changes, and a combined high-efficiency example. Percentage change = (scenario − baseline) ÷ baseline × 100.</p>
             <div class="analysis-chart-wrap"><canvas id="scenarioDemoChart" aria-label="Scenario comparison" role="img"></canvas></div>
+            <button type="button" class="secondary-button" data-export="image" data-chart-id="scenarioDemoChart">Download scenario image</button>
             ${table([
                 { key: "scenario", label: "Scenario" }, { key: "predicted", label: "Predicted CO₂ (tons)", format: number },
                 { key: "change", label: "Absolute change", format: number }, { key: "percent", label: "Percent change", format: (value) => Number.isFinite(value) ? `${number(value)}%` : "—" },
@@ -782,8 +1007,8 @@
     function renderCharts() {
         const types = [
             ["line", "Line"], ["groupedBar", "Grouped bar"], ["histogram", "Histogram"],
-            ["box", "Box summary"], ["scatter", "Scatter"], ["correlation", "Correlation matrix"],
-            ["ranking", "Ranking"], ["state", "State aggregates"], ["map", "State map points (last)"]
+            ["box", "Box plot"], ["scatter", "Scatter"], ["correlation", "Correlation matrix"],
+            ["ranking", "Ranking"], ["state", "State aggregates"], ["map", "Synthetic facility points"]
         ];
         const variableOptions = Object.entries(numericFields).map(([key, item]) =>
             `<option value="${key}"${state.chartOptions.variable === key ? " selected" : ""}>${escapeHtml(item.label)}</option>`
@@ -802,7 +1027,10 @@
             </form>
             <div id="analysisChartDescription" class="analysis-callout"></div>
             <div class="analysis-chart-wrap" id="analysisChartArea"><canvas id="analysisDemoChart" role="img" aria-label="Analysis chart"></canvas></div>
-            <div class="table-heading"><h4>Download current chart data or analytical result</h4>${resultButtons()}</div>
+            <div class="analysis-chart-data" id="analysisChartDataTable"></div>
+            <div class="table-heading"><h4>Download current chart data or analytical result</h4></div>
+            ${resultButtons()}
+            <button type="button" class="secondary-button" data-export="image">Download chart image</button>
             <p class="muted">CSV and JSON downloads include analysis date, dataset ID, filters, selected variables, indicator definitions, model metadata where relevant, pipeline version, methods, assumptions and limitations.</p>
         </section>`;
     }
@@ -823,16 +1051,21 @@
 
     function svgStatePoints(rows) {
         const totals = new Map();
-        rows.forEach((row) => totals.set(row.state, (totals.get(row.state) || 0) + (Number(row.co2) || 0)));
-        const max = Math.max(1, ...totals.values());
-        const points = [...totals.entries()].map(([code, value]) => {
-            const [longitude, latitude] = stateCoordinates[code];
-            const x = 70 + (longitude + 91) * 28;
-            const y = 250 - (latitude - 34) * 25;
-            const radius = 7 + Math.sqrt(value / max) * 17;
-            return `<g><circle cx="${x}" cy="${y}" r="${radius}" fill="#386c47" fill-opacity=".72" stroke="#fff" stroke-width="2"><title>${escapeHtml(code)}: ${number(value)} synthetic short tons CO₂</title></circle><text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">${escapeHtml(code)}</text></g>`;
+        rows.forEach((row) => {
+            if (!totals.has(row.facility)) totals.set(row.facility, { state: row.state, total: 0 });
+            totals.get(row.facility).total += Number.isFinite(toNumber(row.co2)) ? toNumber(row.co2) : 0;
+        });
+        const max = Math.max(1, ...[...totals.values()].map((item) => item.total));
+        const points = [...totals.entries()].map(([facility, details]) => {
+            const [longitude, latitude] = stateCoordinates[details.state];
+            const facilityIndex = Math.max(0, facilities.findIndex((item) => item.name === facility));
+            const offset = (facilityIndex % 5 - 2) * 0.11;
+            const x = 70 + (longitude + 91 + offset) * 28;
+            const y = 250 - (latitude - 34 + offset) * 25;
+            const radius = 6 + Math.sqrt(details.total / max) * 12;
+            return `<g><circle cx="${x}" cy="${y}" r="${radius}" fill="#386c47" fill-opacity=".78" stroke="#fff" stroke-width="2"><title>${escapeHtml(facility)} (${escapeHtml(details.state)}): ${number(details.total)} synthetic short tons CO₂</title></circle><text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">${facilityIndex + 1}</text></g>`;
         }).join("");
-        return `<svg viewBox="0 0 430 290" role="img" aria-label="Synthetic emissions points plotted at approximate state centroids"><rect width="430" height="290" rx="8" fill="#f7f9f7"/><text x="14" y="22" fill="#68736e" font-size="12">Approximate state centroids · bubble size = total CO₂</text>${points}</svg>`;
+        return `<svg viewBox="0 0 430 290" role="img" aria-label="Synthetic facilities plotted near approximate state centroids"><rect width="430" height="290" rx="8" fill="#f7f9f7"/><text x="14" y="22" fill="#68736e" font-size="12">Synthetic facility points · approximate centroids · size = CO₂</text>${points}</svg>`;
     }
 
     function buildChart() {
@@ -864,9 +1097,40 @@
             area.innerHTML = `<div class="table-wrap"><table class="analysis-matrix"><thead><tr><th></th>${labels.map((label) => `<th>${escapeHtml(label)}</th>`).join("")}</tr></thead><tbody>${matrix.map((line, i) => `<tr><th>${escapeHtml(labels[i])}</th>${line.map((value) => `<td style="background:${Number.isFinite(value) ? value >= 0 ? `rgba(56,108,71,${Math.abs(value) * 0.55})` : `rgba(179,38,30,${Math.abs(value) * 0.45})` : "#eee"}">${number(value, 2)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
             description.textContent = "Pearson correlations use pairwise-complete records; correlation does not imply causation.";
             tableRows = matrix.flatMap((line, i) => line.map((value, j) => ({ variableA: keys[i], variableB: keys[j], correlation: value })));
-        } else if (type === "line" || type === "groupedBar") {
+        } else if (type === "line") {
             const yearsList = unique(rows.map((row) => row.year)).sort((a, b) => a - b);
-            const pollutants = type === "line" ? ["co2", "so2"] : ["co2", "so2", "nox"];
+            const emissions = ["co2", "so2", "nox"].includes(variable);
+            const aggregation = emissions ? "annual total" : "annual mean";
+            resultUnits = variableUnit;
+            seriesLabels = [`${variableLabel} · ${aggregation}`];
+            tooltipFields = ["year", "variable", "value", "aggregation"];
+            const annualValues = yearsList.map((year) => {
+                const values = rows.filter((row) => row.year === year)
+                    .map((row) => metric(row, variable)).filter(Number.isFinite);
+                return emissions ? (values.length ? values.reduce((total, value) => total + value, 0) : Number.NaN) : mean(values);
+            });
+            chartData = {
+                labels: yearsList,
+                datasets: [{
+                    label: `${variableLabel} (${variableUnit}) · ${aggregation}`,
+                    data: annualValues,
+                    borderColor: "#386c47",
+                    backgroundColor: "rgba(56,108,71,.2)",
+                    tension: 0.25,
+                    fill: true
+                }]
+            };
+            config = {
+                type: "line", data: chartData,
+                options: baseChartOptions("Year", `${aggregation} · ${variableUnit}`)
+            };
+            description.textContent = `Annual ${emissions ? "totals" : "means"} for ${variableLabel} (${variableUnit}).`;
+            tableRows = yearsList.map((year, index) => ({
+                year, variable, aggregation, value: annualValues[index]
+            }));
+        } else if (type === "groupedBar") {
+            const yearsList = unique(rows.map((row) => row.year)).sort((a, b) => a - b);
+            const pollutants = ["co2", "so2", "nox"];
             resultUnits = "short tons";
             seriesLabels = pollutants.map((key) => numericFields[key].label);
             tooltipFields = ["year", "pollutant", "total"];
@@ -874,15 +1138,19 @@
                 labels: yearsList,
                 datasets: pollutants.map((key, index) => ({
                     label: `${numericFields[key].label} (${numericFields[key].unit})`,
-                    data: yearsList.map((year) => rows.filter((row) => row.year === year).reduce((sum, row) => sum + (Number(row[key]) || 0), 0)),
+                    data: yearsList.map((year) => {
+                        const values = rows.filter((row) => row.year === year)
+                            .map((row) => toNumber(row[key])).filter(Number.isFinite);
+                        return values.length ? values.reduce((sum, value) => sum + value, 0) : Number.NaN;
+                    }),
                     borderColor: ["#386c47", "#c47a2c", "#356ae6"][index],
                     backgroundColor: ["rgba(56,108,71,.2)", "rgba(196,122,44,.65)", "rgba(53,106,230,.65)"][index],
                     tension: 0.25,
-                    fill: type === "line" && index === 0
+                    fill: false
                 }))
             };
-            config = { type: type === "line" ? "line" : "bar", data: chartData, options: baseChartOptions(type === "line" ? "Year" : "Reporting year", "Total emissions (short tons)") };
-            description.textContent = type === "line" ? "Annual totals by emissions pollutant." : "Grouped annual totals for the three reported pollutants.";
+            config = { type: "bar", data: chartData, options: baseChartOptions("Reporting year", "Total emissions (short tons)") };
+            description.textContent = "Grouped annual totals for the three reported pollutants.";
             tableRows = yearsList.flatMap((year) => pollutants.map((key) => ({ year, pollutant: key, total: chartData.datasets[pollutants.indexOf(key)].data[yearsList.indexOf(year)] })));
         } else if (type === "histogram") {
             const values = rows.map((row) => metric(row, variable)).filter(Number.isFinite);
@@ -900,34 +1168,86 @@
             config = { type: "bar", data: { labels, datasets: [{ label: `${variableLabel} (${variableUnit})`, data: counts, backgroundColor: "#386c47" }] }, options: baseChartOptions(`${variableLabel} bins`, "Record count") };
             description.textContent = `Histogram of ${variableLabel} (${variableUnit}); ${values.length} non-missing values in eight bins.`;
         } else if (type === "box") {
-            seriesLabels = ["Minimum", "Q1", "Median", "Q3", "Maximum"];
-            tooltipFields = ["group", "min", "q1", "median", "q3", "max"];
+            seriesLabels = ["Whiskers", "Q1–Q3 box", "Median", "Outliers"];
+            tooltipFields = ["group", "lowerWhisker", "q1", "median", "q3", "upperWhisker", "outlierCount"];
             const groupRows = [...groupsBy(rows, (row) => currentDimension(row, group)).entries()].slice(0, 10);
             const labels = [];
-            const data = { min: [], lower: [], q1Median: [], medianQ3: [], upper: [] };
+            const summaries = [];
             groupRows.forEach(([label, members]) => {
-                const summary = describe(members.map((row) => metric(row, variable)), []);
+                const summary = boxPlotSummary(members.map((row) => metric(row, variable)));
                 if (!Number.isFinite(summary.min)) return;
                 labels.push(label);
-                data.min.push(summary.min);
-                data.lower.push(summary.q1 - summary.min);
-                data.q1Median.push(summary.median - summary.q1);
-                data.medianQ3.push(summary.q3 - summary.median);
-                data.upper.push(summary.max - summary.q3);
-                tableRows.push({ group: label, min: summary.min, q1: summary.q1, median: summary.median, q3: summary.q3, max: summary.max });
+                summaries.push(summary);
+                tableRows.push({
+                    group: label, min: summary.min, lowerWhisker: summary.lowerWhisker,
+                    q1: summary.q1, median: summary.median, q3: summary.q3,
+                    upperWhisker: summary.upperWhisker, max: summary.max,
+                    outlierCount: summary.outliers.length
+                });
             });
-            config = {
-                type: "bar",
-                data: { labels, datasets: [
-                    { label: "Min → Q1", data: data.min, backgroundColor: "rgba(0,0,0,0)" },
-                    { label: "Min to Q1", data: data.lower, backgroundColor: "#b9c8c0" },
-                    { label: "Q1 to median", data: data.q1Median, backgroundColor: "#386c47" },
-                    { label: "Median to Q3", data: data.medianQ3, backgroundColor: "#82a58d" },
-                    { label: "Q3 to max", data: data.upper, backgroundColor: "#b9c8c0" }
-                ] },
-                options: { ...baseChartOptions("Group", variableUnit), indexAxis: "y", scales: { x: { stacked: true, title: { display: true, text: variableUnit } }, y: { stacked: true } } }
+            const allValues = rows.map((row) => metric(row, variable)).filter(Number.isFinite);
+            const minValue = allValues.length ? Math.min(...allValues) : 0;
+            const maxValue = allValues.length ? Math.max(...allValues) : 1;
+            const padding = (maxValue - minValue) * 0.06 || 1;
+            const boxPlotDrawer = {
+                id: "analysisBoxPlotDrawer",
+                afterDatasetsDraw(chart) {
+                    const x = chart.scales.x;
+                    const y = chart.scales.y;
+                    if (!x || !y) return;
+                    const context = chart.ctx;
+                    context.save();
+                    summaries.forEach((summary, index) => {
+                        const centerY = y.getPixelForValue(index);
+                        const q1X = x.getPixelForValue(summary.q1);
+                        const medianX = x.getPixelForValue(summary.median);
+                        const q3X = x.getPixelForValue(summary.q3);
+                        context.strokeStyle = "#386c47";
+                        context.fillStyle = "rgba(56,108,71,.24)";
+                        context.lineWidth = 2;
+                        context.beginPath();
+                        context.moveTo(x.getPixelForValue(summary.lowerWhisker), centerY);
+                        context.lineTo(q1X, centerY);
+                        context.moveTo(q3X, centerY);
+                        context.lineTo(x.getPixelForValue(summary.upperWhisker), centerY);
+                        context.moveTo(x.getPixelForValue(summary.lowerWhisker), centerY - 7);
+                        context.lineTo(x.getPixelForValue(summary.lowerWhisker), centerY + 7);
+                        context.moveTo(x.getPixelForValue(summary.upperWhisker), centerY - 7);
+                        context.lineTo(x.getPixelForValue(summary.upperWhisker), centerY + 7);
+                        context.stroke();
+                        context.fillRect(q1X, centerY - 10, Math.max(1, q3X - q1X), 20);
+                        context.strokeRect(q1X, centerY - 10, Math.max(1, q3X - q1X), 20);
+                        context.beginPath();
+                        context.moveTo(medianX, centerY - 10);
+                        context.lineTo(medianX, centerY + 10);
+                        context.stroke();
+                    });
+                    context.restore();
+                }
             };
-            description.textContent = `Box summaries display min, Q1, median, Q3 and max for ${variableLabel}, grouped by ${group}.`;
+            config = {
+                type: "scatter",
+                data: { labels, datasets: [{
+                    label: "Tukey outliers",
+                    data: summaries.flatMap((summary, index) => summary.outliers.map((value) => ({ x: value, y: index }))),
+                    backgroundColor: "#b3261e",
+                    pointRadius: 4
+                }] },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: "bottom" } },
+                    scales: {
+                        x: { type: "linear", min: minValue - padding, max: maxValue + padding, title: { display: true, text: variableUnit } },
+                        y: {
+                            type: "linear", min: labels.length ? -0.5 : -1, max: labels.length ? labels.length - 0.5 : 1,
+                            ticks: { stepSize: 1, callback: (value) => labels[Math.round(value)] ?? "" },
+                            title: { display: true, text: group }, grid: { display: false }
+                        }
+                    }
+                },
+                plugins: [boxPlotDrawer]
+            };
+            description.textContent = `Tukey box plot for ${variableLabel}, grouped by ${group}; whiskers stop at the most extreme values within 1.5×IQR, with outliers shown as points.`;
         } else if (type === "scatter") {
             resultUnits = "gross load (MWh), CO₂ (short tons)";
             seriesLabels = ["Unit-year records"];
@@ -953,11 +1273,21 @@
             description.textContent = type === "state" ? `State totals for ${variableLabel} (${variableUnit}).` : `Top groups ranked by total ${variableLabel} (${variableUnit}).`;
         } else if (type === "map") {
             resultUnits = "short tons CO₂";
-            seriesLabels = ["CO₂ totals"];
-            tooltipFields = ["state", "latitude", "longitude", "co2"];
+            seriesLabels = ["Synthetic facility CO₂ totals"];
+            tooltipFields = ["facility", "state", "latitude", "longitude", "co2"];
             area.innerHTML = svgStatePoints(rows);
-            description.textContent = "Point view uses approximate state centroids, not state boundaries. Bubble size represents summed synthetic CO₂ emissions.";
-            tableRows = [...groupsBy(rows, (row) => row.state).entries()].map(([stateCode, members]) => ({ state: stateCode, latitude: stateCoordinates[stateCode][1], longitude: stateCoordinates[stateCode][0], co2: members.reduce((sum, row) => sum + (Number(row.co2) || 0), 0) }));
+            description.textContent = "Synthetic facility points are offset from approximate state centroids; they are illustrative, not facility coordinates or a geographic boundary map.";
+            tableRows = [...groupsBy(rows, (row) => row.facility).entries()].map(([facility, members]) => {
+                const stateCode = members[0].state;
+                const [longitude, latitude] = stateCoordinates[stateCode];
+                const facilityIndex = Math.max(0, facilities.findIndex((item) => item.name === facility));
+                const offset = (facilityIndex % 5 - 2) * 0.11;
+                return {
+                    facility, state: stateCode, latitude: Number((latitude + offset).toFixed(2)),
+                    longitude: Number((longitude + offset).toFixed(2)),
+                    co2: members.reduce((sum, row) => sum + (Number.isFinite(toNumber(row.co2)) ? toNumber(row.co2) : 0), 0)
+                };
+            });
         }
         if (config) {
             area.innerHTML = `<canvas id="analysisDemoChart" role="img" aria-label="${escapeHtml(description.textContent)}"></canvas>`;
@@ -972,6 +1302,17 @@
             tooltipFields,
             appliedFilters: currentFilters()
         };
+        const chartDataTable = $("#analysisChartDataTable");
+        if (chartDataTable) {
+            if (tableRows.length) {
+                const headers = Object.keys(tableRows[0]).map((key) => ({
+                    key, label: key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)
+                }));
+                chartDataTable.innerHTML = `<h4>Chart data</h4>${table(headers, tableRows)}`;
+            } else {
+                chartDataTable.innerHTML = `<h4>Chart data</h4><p class="muted">No chart data for the current filters.</p>`;
+            }
+        }
     }
 
     function baseChartOptions(xTitle, yTitle) {
@@ -1023,18 +1364,60 @@
         const link = document.createElement("a");
         link.href = url;
         link.download = fileName;
-        link.click();
+        document.body.append(link);
+        try {
+            link.click();
+        } finally {
+            link.remove();
+        }
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function exportResult(format) {
+    function exportResult(format, chartId) {
+        if (format === "image") {
+            const chartElement = chartId ? document.getElementById(chartId) : null;
+            const area = chartElement?.closest(".analysis-chart-wrap") || $("#analysisChartArea");
+            const canvas = area?.querySelector("canvas");
+            if (canvas) {
+                const link = document.createElement("a");
+                link.href = canvas.toDataURL("image/png");
+                link.download = `epa-analysis-${chartId || "chart"}.png`;
+                document.body.append(link);
+                try {
+                    link.click();
+                } finally {
+                    link.remove();
+                }
+                return;
+            }
+            const svg = area?.querySelector("svg");
+            if (svg) {
+                const copy = svg.cloneNode(true);
+                copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+                download(`epa-analysis-${chartId || "chart"}.svg`, new XMLSerializer().serializeToString(copy), "image/svg+xml;charset=utf-8");
+                return;
+            }
+            notify("Build a chart before downloading its image.", true);
+            return;
+        }
         const output = normalizeForJson({ metadata: metadata(), result: state.lastResult });
         const stem = `epa-analysis-${state.lastResult.kind || "result"}`;
         if (format === "json") {
             download(`${stem}.json`, JSON.stringify(output, null, 2), "application/json;charset=utf-8");
             return;
         }
-        const rows = Array.isArray(output.result.rows) ? output.result.rows : [];
+        let rows = Array.isArray(output.result.rows) ? output.result.rows : [];
+        if (Array.isArray(output.result.classificationResults)) {
+            rows = [
+                ...rows.map((row) => ({ result_type: "regression", ...row })),
+                ...output.result.classificationResults.map((row) => ({ result_type: "classification", ...row }))
+            ];
+        } else if (Array.isArray(output.result.outliers)) {
+            rows = [
+                ...rows.map((row) => ({ result_type: "statistics", ...row })),
+                ...output.result.outliers.map((row) => ({ result_type: "outlier", ...row }))
+            ];
+        }
         const keys = unique(rows.flatMap((row) => Object.keys(row)));
         const csv = [
             `# Metadata: ${JSON.stringify(output.metadata)}`,
@@ -1069,6 +1452,30 @@
         status.classList.toggle("err", error);
     }
 
+    async function loadImpactFactors(file) {
+        try {
+            const uploadedFactors = parseImpactFactorsCsv(await file.text());
+            const currentFactor = uploadedFactors.find((factor) =>
+                factor.pollutant === state.impact.pollutant &&
+                factor.category === state.impact.category &&
+                factor.version === state.impact.version
+            );
+            factors = uploadedFactors;
+            usingUploadedFactors = true;
+            const selectedFactor = currentFactor || uploadedFactors[0];
+            state.impact = {
+                ...state.impact,
+                pollutant: selectedFactor.pollutant,
+                category: selectedFactor.category,
+                version: selectedFactor.version
+            };
+            renderActive();
+            notify(`Loaded ${uploadedFactors.length} TRACI factor(s) from "${file.name}".`);
+        } catch (error) {
+            notify(`Could not load TRACI factors: ${error.message}`, true);
+        }
+    }
+
     function renderActive() {
         if (!content) return;
         if (state.chart) {
@@ -1094,29 +1501,90 @@
     }
 
     function drawSensitivityAndScenarios() {
-        const baseline = state.filtered[0];
         const values = state.lastResult.sensitivity || [];
         const sensitivityCanvas = $("#sensitivityDemoChart");
         const scenarioCanvas = $("#scenarioDemoChart");
         if (sensitivityCanvas && values.length) {
+            const baselineIndex = values.findIndex((row) => row.baseline);
+            const baselineRow = values[baselineIndex];
+            const baselineGuides = {
+                id: "sensitivityBaselineGuides",
+                afterDraw(chart) {
+                    if (!baselineRow) return;
+                    const x = chart.scales.x;
+                    const y = chart.scales.y;
+                    const area = chart.chartArea;
+                    const context = chart.ctx;
+                    context.save();
+                    context.strokeStyle = "#c47a2c";
+                    context.setLineDash([5, 4]);
+                    context.lineWidth = 1;
+                    context.beginPath();
+                    context.moveTo(x.getPixelForValue(baselineIndex), area.top);
+                    context.lineTo(x.getPixelForValue(baselineIndex), area.bottom);
+                    context.moveTo(area.left, y.getPixelForValue(baselineRow.prediction));
+                    context.lineTo(area.right, y.getPixelForValue(baselineRow.prediction));
+                    context.stroke();
+                    context.restore();
+                }
+            };
             state.chart = new Chart(sensitivityCanvas, {
                 type: "line",
                 data: {
                     labels: values.map((row) => number(row.input)),
                     datasets: [
-                        { label: "Predicted CO₂ (tons)", data: values.map((row) => row.prediction), borderColor: "#386c47", backgroundColor: "rgba(56,108,71,.15)", tension: 0.2 },
-                        { label: "Baseline reference", data: values.map((row) => row.baseline ? row.prediction : null), showLine: false, pointRadius: 7, pointBackgroundColor: "#c47a2c" }
+                        {
+                            label: "Predicted CO₂ (tons)", data: values.map((row) => row.prediction),
+                            borderColor: "#386c47", backgroundColor: "rgba(56,108,71,.15)", tension: 0.2,
+                            pointRadius: values.map((row) => row.baseline || row.outOfRange ? 6 : 3),
+                            pointBackgroundColor: values.map((row) => row.outOfRange ? "#b3261e" : row.baseline ? "#c47a2c" : "#386c47"),
+                            pointBorderColor: "#ffffff"
+                        }
                     ]
                 },
-                options: baseChartOptions(numericFields[state.scenario.feature].unit, "Predicted CO₂ (tons)")
+                options: {
+                    ...baseChartOptions(numericFields[state.scenario.feature].unit, "Predicted CO₂ (tons)"),
+                    plugins: {
+                        legend: { position: "bottom" },
+                        tooltip: {
+                            callbacks: {
+                                afterLabel(context) {
+                                    const row = values[context.dataIndex];
+                                    return row.outOfRange ? row.warning : row.baseline ? "Baseline input and prediction" : "";
+                                }
+                            }
+                        }
+                    }
+                },
+                plugins: [baselineGuides]
             });
         }
         const scenarioRows = state.lastResult.rows || [];
         if (scenarioCanvas && scenarioRows.length) {
             const chart = new Chart(scenarioCanvas, {
                 type: "bar",
-                data: { labels: scenarioRows.map((row) => row.scenario), datasets: [{ label: "Predicted CO₂ (tons)", data: scenarioRows.map((row) => row.predicted), backgroundColor: ["#386c47", "#c47a2c", "#356ae6", "#8161d8", "#149b8a", "#2b9ac1"] }] },
-                options: baseChartOptions("Scenario", "Predicted CO₂ (tons)")
+                data: {
+                    labels: scenarioRows.map((row) => row.scenario),
+                    datasets: [{
+                        label: "Predicted CO₂ (tons)",
+                        data: scenarioRows.map((row) => row.predicted),
+                        backgroundColor: scenarioRows.map((row) => row.outOfRange ? "#b3261e" : "#386c47")
+                    }]
+                },
+                options: {
+                    ...baseChartOptions("Scenario", "Predicted CO₂ (tons)"),
+                    plugins: {
+                        legend: { position: "bottom" },
+                        tooltip: {
+                            callbacks: {
+                                afterLabel(context) {
+                                    const row = scenarioRows[context.dataIndex];
+                                    return [`Change: ${number(row.change)} tons (${number(row.percent)}%)`, row.warning];
+                                }
+                            }
+                        }
+                    }
+                }
             });
             state.extraCharts.push(chart);
         }
@@ -1195,7 +1663,20 @@
             const name = prompt("Name this saved demo analysis:");
             if (!name || !name.trim()) return;
             const saved = getSavedAnalyses();
-            const item = { id: `${Date.now()}`, name: name.trim(), filters: currentFilters() };
+            const item = {
+                id: `${Date.now()}`, name: name.trim(), savedAt: new Date().toISOString(),
+                filters: currentFilters(),
+                configuration: {
+                    tab: state.tab,
+                    stats: { ...state.stats },
+                    compare: { ...state.compare },
+                    impact: { ...state.impact },
+                    model: state.model,
+                    scenario: { ...state.scenario },
+                    chartOptions: { ...state.chartOptions }
+                },
+                resultSnapshot: normalizeForJson(state.lastResult)
+            };
             try {
                 localStorage.setItem("epaData.demoSavedAnalyses", JSON.stringify([...saved, item]));
                 refreshSavedSelect();
@@ -1215,6 +1696,21 @@
                 notify("This saved analysis has invalid filter data.", true);
                 return;
             }
+            const configuration = item.configuration || {};
+            if (["overview", "statistics", "compare", "impact", "models", "scenarios", "charts"].includes(configuration.tab)) {
+                state.tab = configuration.tab;
+            }
+            if (configuration.stats && numericFields[configuration.stats.variable]) {
+                state.stats = { ...state.stats, ...configuration.stats };
+            }
+            if (configuration.compare) state.compare = { ...state.compare, ...configuration.compare };
+            if (configuration.impact) state.impact = { ...state.impact, ...configuration.impact };
+            if (Object.prototype.hasOwnProperty.call(modelInfo, configuration.model)) state.model = configuration.model;
+            if (configuration.scenario) state.scenario = { ...state.scenario, ...configuration.scenario };
+            if (configuration.chartOptions) state.chartOptions = { ...state.chartOptions, ...configuration.chartOptions };
+            document.querySelectorAll("[data-analysis-tab]").forEach((tab) =>
+                tab.classList.toggle("active", tab.dataset.analysisTab === state.tab)
+            );
             Object.entries(item.filters).forEach(([key, value]) => {
                 const input = filterForm.elements.namedItem(key);
                 if (input) input.value = value;
@@ -1258,11 +1754,36 @@
         });
         content.addEventListener("click", (event) => {
             const exportButton = event.target.closest("[data-export]");
-            if (exportButton) exportResult(exportButton.dataset.export);
+            if (exportButton) exportResult(exportButton.dataset.export, exportButton.dataset.chartId);
+            if (event.target.closest('[data-action="choose-impact-factors"]')) {
+                $("#impactFactorFile", content).click();
+                return;
+            }
+            if (event.target.closest('[data-action="reset-impact-factors"]')) {
+                factors = demoFactors;
+                usingUploadedFactors = false;
+                renderActive();
+                notify("Restored the illustrative demo TRACI factors.");
+                return;
+            }
+            if (event.target.closest('[data-action="download-impact-template"]')) {
+                download(
+                    "traci-factors-template.csv",
+                    "pollutant,medium,category,version,value,unit\r\nco2,air,Global warming,TRACI 2.2,1,kg CO2-eq/kg CO2\r\nso2,air,Acidification,TRACI 2.2,1,kg SO2-eq/kg SO2\r\nnox,air,Eutrophication,TRACI 2.2,0.13,kg N-eq/kg NOx\r\n",
+                    "text/csv"
+                );
+                return;
+            }
             if (event.target.closest('[data-action="train-demo"]')) {
                 state.demoTrained = true;
                 renderActive();
             }
+        });
+        content.addEventListener("change", (event) => {
+            if (event.target.id !== "impactFactorFile") return;
+            const [file] = event.target.files;
+            event.target.value = "";
+            if (file) loadImpactFactors(file);
         });
     }
 
