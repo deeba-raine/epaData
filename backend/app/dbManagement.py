@@ -4,6 +4,7 @@ from sqlalchemy import String, Label, DateTime
 from . import tables as table
 from . import camApi as cam
 from sqlalchemy import func
+from pathlib import Path
 import pandas as pd
 from . import db
 import json
@@ -411,3 +412,30 @@ def aggregate(agg: str, metric):
         case('cnt'):
             return func.count(metric)
     raise LookupError("Improper Aggregate")
+
+# phase 2 work
+def importTraci(chem: str, map: str, name: str, df: pd.DataFrame) -> bool:
+    try:
+        # open src file and find mapping
+        ver = name[6:]
+        row = df[df['Substance Name'] == map]
+
+        # iterate through rows and where it has a numeric value create a factor
+        nums = pd.to_numeric(row, errors='coerce').dropna()
+        for cat, n in nums.items():
+            item = table.Factor(
+                version=ver,
+                mapping=chem,
+                category=cat,
+                CF=n
+            )
+            db.session.add(item)
+            db.session.flush()
+
+        # all numeric rows iterated, return true
+        db.session.commit()
+        return True
+    except Exception:
+        # return false so api knows nothing went through
+        db.session.rollback()
+        return False
