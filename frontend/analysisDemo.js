@@ -1,4 +1,4 @@
-/* Frontend-only Phase 2 analysis workspace. All records and model outputs are synthetic. */
+/* Analysis lab: filters, statistics, comparisons, TRACI impact, models, sensitivity and charts. Data comes from the back end. */
 (() => {
     const $ = (selector, root = document) => root.querySelector(selector);
     const content = $("#analysisContent");
@@ -49,19 +49,14 @@
         noxYoyPct: "(Current-year NOₓ − previous-year NOₓ) ÷ previous-year NOₓ × 100",
         utilization: "Operating hours ÷ 8,760 × 100"
     };
-    const demoFactors = [
-        { pollutant: "co2", medium: "air", category: "Global warming", version: "TRACI 2.2", value: 1, unit: "kg CO₂-eq/kg CO₂" },
-        { pollutant: "so2", medium: "air", category: "Acidification", version: "TRACI 2.2", value: 1, unit: "kg SO₂-eq/kg SO₂" },
-        { pollutant: "nox", medium: "air", category: "Eutrophication", version: "TRACI 2.2", value: 0.13, unit: "kg N-eq/kg NOₓ" }
-    ];
-    let factors = demoFactors;
+    let factors = [];
     let usingUploadedFactors = false;
     const modelInfo = {
-        mean: { name: "Mean baseline", parameters: "Predicts the training-period mean", features: ["training-period mean"], mae: 12400, rmse: 15800, r2: 0.34 },
-        linear: { name: "Linear Regression", parameters: "Intercept; numeric and one-hot encoded features", features: ["previous-year CO₂, SO₂ and NOₓ", "gross load", "heat input", "operating time", "fuel", "unit type", "state", "controls", "calendar year", "unit characteristics"], mae: 7900, rmse: 10100, r2: 0.71 },
-        rf: { name: "Random Forest", parameters: "100 trees; max depth 8; fixed random state 42", features: ["previous-year CO₂, SO₂ and NOₓ", "gross load", "heat input", "operating time", "fuel", "unit type", "state", "controls", "calendar year", "unit characteristics"], mae: 5900, rmse: 7600, r2: 0.84 }
+        mean: { name: "Mean baseline" },
+        linear: { name: "Linear Regression" },
+        rf: { name: "Random Forest" }
     };
-    const trainingRanges = {
+    let trainingRanges = {
         gross: [80000, 260000],
         heatInput: [600000, 2450000],
         operatingTime: [4200, 8700],
@@ -84,9 +79,9 @@
         compare: { dimension: "state", variable: "co2", first: "", second: "" },
         impact: { pollutant: "co2", category: "Global warming", version: "TRACI 2.2", aggregate: "state" },
         model: "rf",
-        scenario: { mode: "range", feature: "gross", baselineUnit: "", min: "", max: "", step: "20000", percent: "10" },
+        scenario: { mode: "range", feature: "gross", baselineUnit: "", min: "", max: "", step: "", percent: "10" },
         chartOptions: { type: "line", variable: "co2", group: "state" },
-        demoTrained: false
+        models: [], training: false, predictUnit: "", sensitivity: null, sensLoading: false
     };
 
     function escapeHtml(value) {
@@ -220,44 +215,6 @@
         return [...new Set(values.filter((value) => value !== null && value !== undefined && value !== ""))];
     }
 
-    function makeRecord(facility, facilityIndex, unitIndex, year, yearIndex, datasetId) {
-        const fuelFactor = facility.fuel === "Coal" ? 0.094 : facility.fuel === "Natural Gas" ? 0.053 : 0.078;
-        const gross = 82000 + facilityIndex * 17000 + unitIndex * 10500 + yearIndex * 6200;
-        const heatInput = gross * (facility.fuel === "Natural Gas" ? 7.3 : facility.fuel === "Fuel Oil" ? 10.1 : 10.4);
-        const operatingTime = 5000 + facilityIndex * 390 + unitIndex * 470 + yearIndex * 95;
-        const hasControls = (facilityIndex + unitIndex) % 3 !== 0;
-        const record = {
-            datasetId,
-            source: datasetId === "campd-demo" ? "CAMPD sample (synthetic)" : "Scenario sample (synthetic)",
-            facility: facility.name,
-            facilityId: `D${String(facilityIndex + 1).padStart(3, "0")}`,
-            state: facility.state,
-            unit: `${facility.state}-${facilityIndex + 1}${unitIndex + 1}`,
-            fuel: facility.fuel,
-            unitType: facility.type,
-            program: facility.program,
-            controls: hasControls ? (facilityIndex % 2 ? "SCR / scrubber" : "Low-NOx burner / scrubber") : "None",
-            hasControls,
-            year,
-            gross: Math.round(gross),
-            heatInput: Math.round(heatInput),
-            operatingTime: Math.min(8760, operatingTime),
-            co2: Math.round(heatInput * fuelFactor * (1 + yearIndex * 0.002)),
-            so2: Math.round(heatInput * (facility.fuel === "Natural Gas" ? 0.000018 : 0.00031)),
-            nox: Math.round(heatInput * (facility.fuel === "Natural Gas" ? 0.00012 : 0.00019))
-        };
-        if (facilityIndex === 2 && unitIndex === 1 && year === 2024) {
-            record.co2 = Math.round(record.co2 * 2.8);
-            record.syntheticAnomaly = true;
-        }
-        if (facilityIndex === 2 && unitIndex === 1 && year === 2020) record.co2 = null;
-        if (facilityIndex === 4 && unitIndex === 0 && year === 2021) record.heatInput = null;
-        if (facilityIndex === 5 && unitIndex === 1 && year === 2022) record.operatingTime = null;
-        if (facilityIndex === 1 && unitIndex === 0 && year === 2023) record.gross = null;
-        if (facilityIndex === 3 && unitIndex === 1 && year === 2024) record.so2 = null;
-        return record;
-    }
-
     async function loadRecords() {
         const data = await apiRequest("/analysis/records", { method: "GET" });
         state.records = data.items.map((record) => ({ ...record, datasetId: record.source }));
@@ -276,6 +233,7 @@
         try {
             await loadRecords();
             try { await loadFactorsExcel(); } catch (error) { console.warn(error.message); }
+            try { await loadModels(); } catch (error) { console.warn(error.message); }
         } catch (error) {
             status.textContent = error.message;
             return;
@@ -400,6 +358,7 @@
         }
         refreshFilterOptions();
         state.filtered = filterRows();
+        state.sensitivity = null;
         status.textContent = `${state.filtered.length.toLocaleString()} records · ${distinctCount(state.filtered, "facility")} facilities · ${distinctCount(state.filtered, "unit")} units`;
         if (writeUrl) updateUrlFilters(currentFilters());
         state.lastResult = { kind: "dataset", rows: state.filtered };
@@ -461,7 +420,7 @@
                 <div><span>Units</span><strong>${distinctCount(rows, "unit")}</strong></div>
                 <div><span>Years</span><strong>${distinctCount(rows, "year")}</strong></div>
             </div>
-            <p class="muted">Source: ${escapeHtml(unique(rows.map((row) => row.source)).join(", ") || "No records")} · Years: ${escapeHtml(unique(rows.map((row) => row.year)).sort((a, b) => a - b).join(", ") || "none")} · All records shown are synthetic demo data.</p>
+            <p class="muted">Source: ${escapeHtml(unique(rows.map((row) => row.source)).join(", ") || "No records")} · Years: ${escapeHtml(unique(rows.map((row) => row.year)).sort((a, b) => a - b).join(", ") || "none")} · All values come from the imported CAMPD annual records.</p>
         </section>
         <section class="panel"><div class="table-heading"><h4>Derived indicators</h4>${resultButtons()}</div>
             <p class="muted">A missing input or zero denominator produces an unavailable value (NaN internally), never a fabricated zero.</p>
@@ -587,7 +546,7 @@
         }
         return `<div class="analysis-subsection">
             <h4>Potential outliers · ${escapeHtml(numericFields[variable].label)}</h4>
-            <p class="muted">Tukey rule: values below Q1 − 1.5×IQR or above Q3 + 1.5×IQR are flagged for review. The demo includes a deliberately injected synthetic spike so the screening workflow can be explored; this is not proof of an error.</p>
+            <p class="muted">Tukey rule: values below Q1 − 1.5×IQR or above Q3 + 1.5×IQR are flagged for review. Flagged values are for review only; this is not proof of an error.</p>
             <div class="analysis-callout">Lower fence: ${number(summary.lowerFence)} · Upper fence: ${number(summary.upperFence)} ${escapeHtml(numericFields[variable].unit)} · ${outliers.length} flagged record(s).</div>
             ${table([
                 { key: "facility", label: "Facility" }, { key: "unit", label: "Unit" },
@@ -723,11 +682,10 @@
         ).join("");
         // turned accept to excel files since thats the traci file I have; easily changeable--preserved old functions--
         // <button type="button" class="secondary-button" data-action="download-impact-template">Download CSV template</button>
-        // ${usingUploadedFactors ? '<button type="button" class="secondary-button" data-action="reset-impact-factors">Restore demo factors</button>' : ""}
         return `<section class="panel"><h4>TRACI impact estimate</h4>
             <div class="analysis-factor-upload">
                 <div>
-                    <strong>${usingUploadedFactors ? "Your uploaded TRACI factors are active" : "Using illustrative demo factors"}</strong>
+                    <strong>${usingUploadedFactors ? "Stored TRACI factors are active" : "No TRACI factors are stored yet"}</strong>
                     <p class="muted">Upload Official Traci Excel Sheets Please</p>
                 </div>
                 <input type="file" id="impactFactorFile" accept=".xlsx,.xls" hidden>
@@ -741,10 +699,11 @@
                 <label class="analysis-checkbox"><input type="checkbox" name="perMWh" id="impactPerMwh"${state.impact.perMWh === "on" ? " checked" : ""}> Show per-MWh intensity</label>
                 <button class="primary-button" type="submit">Calculate impact</button>
             </form>
-            <p class="analysis-disclaimer"><strong>Potential impact, not measured harm.</strong> Impact results are illustrative, category-specific estimates, not evidence of local environmental or human-health damage.</p>
-            <p class="muted">${usingUploadedFactors ? "Uploaded factors are user-provided and have not been independently verified." : "Demo factors are synthetic."} Conversion: short tons × 907.18474 = kilograms. Factors are looked up exactly by pollutant, air medium, category and version; categories are never mixed.</p>
+            <p class="analysis-disclaimer"><strong>Potential impact, not measured harm.</strong> Impact results are category-specific potential-impact estimates, not evidence of local environmental or human-health damage.</p>
+            <p class="muted">${usingUploadedFactors ? "Factors come from the TRACI file stored in the database." : "Upload an official TRACI Excel file to load factors."} Conversion: short tons × 907.18474 = kilograms. Factors are looked up exactly by pollutant, air medium, category and version; categories are never mixed.</p>
             ${selectedFactor
-                ? `<div class="analysis-callout">Matched ${usingUploadedFactors ? "uploaded" : "demo"} factor: ${pollutantLabels[selectedFactor.pollutant]} · ${selectedFactor.medium} · ${escapeHtml(selectedFactor.category)} · ${escapeHtml(selectedFactor.version)} = ${selectedFactor.value} ${escapeHtml(selectedFactor.unit)}. ${missingMass} record(s) were skipped because mass is missing.</div>`
+                ? `<div class="analysis-callout">Matched stored factor: ${pollutantLabels[selectedFactor.pollutant]} · ${selectedFactor.medium} · ${escapeHtml(selectedFactor.category)} · ${escapeHtml(selectedFactor.version)} = ${selectedFactor.value} ${escapeHtml(selectedFactor.unit)}. ${missingMass} record(s) were skipped because mass is missing.</div>`
+                : !airFactors.length ? `<div class="analysis-callout warning">No TRACI factors are stored. Upload an official TRACI Excel file to calculate impact.</div>`
                 : `<div class="analysis-callout warning">No exact factor for ${pollutantLabels[state.impact.pollutant]} / air / ${escapeHtml(state.impact.category)} / ${escapeHtml(state.impact.version)}. All records were skipped; no substitute factor was used.</div>`}
             ${resultButtons()}${table([
                 { key: "group", label: "Group" },
@@ -754,151 +713,77 @@
         </section>`;
     }
 
-    function modelPrediction(record, modelKey) {
-        if (modelKey === "mean") return mean(state.filtered.filter((row) => row.year <= 2021).map((row) => toNumber(row.co2)));
-        const gross = toNumber(record.gross);
-        const heatInput = toNumber(record.heatInput);
-        const operatingTime = toNumber(record.operatingTime);
-        if (![gross, heatInput, operatingTime].every(Number.isFinite)) return Number.NaN;
-        const previousCo2 = toNumber(record.previousCo2);
-        const previousTerm = Number.isFinite(previousCo2) ? previousCo2 * 0.08 : 0;
-        if (modelKey === "linear") return gross * 0.68 + heatInput * 0.016 + previousTerm;
-        const fuelFactor = record.fuel === "Coal" ? 0.094 : record.fuel === "Natural Gas" ? 0.053 : 0.078;
-        const controlAdjustment = record.hasControls ? 0.99 : 1;
-        return (heatInput * fuelFactor * 0.92 + gross * 0.004 + operatingTime * 0.65 + previousTerm) * controlAdjustment;
-    }
-
-    function predictionMetrics(modelKey, sampleRows) {
-        const rows = sampleRows.filter((row) => Number.isFinite(toNumber(row.co2)));
-        const residuals = rows.map((row) => toNumber(row.co2) - modelPrediction(row, modelKey)).filter(Number.isFinite);
-        const mae = mean(residuals.map(Math.abs));
-        const rmse = Math.sqrt(mean(residuals.map((value) => value * value)));
-        const targetMean = mean(rows.map((row) => toNumber(row.co2)));
-        const total = rows.reduce((sum, row) => sum + (toNumber(row.co2) - targetMean) ** 2, 0);
-        const unexplained = residuals.reduce((sum, value) => sum + value * value, 0);
-        const mape = mean(rows.map((row) => divide(Math.abs(toNumber(row.co2) - modelPrediction(row, modelKey)), Math.abs(toNumber(row.co2))) * 100));
-        return { count: residuals.length, mae, rmse, r2: total ? 1 - unexplained / total : Number.NaN, mape };
-    }
-
-    function classificationMetrics(classifier, trainingRows, sampleRows, threshold) {
-        if (!Number.isFinite(threshold)) {
-            return {
-                count: 0, truePositive: 0, trueNegative: 0, falsePositive: 0, falseNegative: 0,
-                accuracy: Number.NaN, precision: Number.NaN, recall: Number.NaN, f1: Number.NaN
-            };
-        }
-        const trainingLabels = trainingRows.map((row) => toNumber(row.co2))
-            .filter(Number.isFinite).map((value) => value >= threshold);
-        const majorityPositive = trainingLabels.filter(Boolean).length >= trainingLabels.filter((value) => !value).length;
-        const actualRows = sampleRows.filter((row) => Number.isFinite(toNumber(row.co2)));
-        let truePositive = 0;
-        let trueNegative = 0;
-        let falsePositive = 0;
-        let falseNegative = 0;
-        actualRows.forEach((row) => {
-            const actual = toNumber(row.co2) >= threshold;
-            const predicted = classifier === "majority"
-                ? majorityPositive
-                : modelPrediction(row, "rf") >= threshold;
-            if (actual && predicted) truePositive++;
-            else if (!actual && !predicted) trueNegative++;
-            else if (predicted) falsePositive++;
-            else falseNegative++;
-        });
-        const accuracy = divide(truePositive + trueNegative, actualRows.length);
-        const precision = divide(truePositive, truePositive + falsePositive);
-        const recall = divide(truePositive, truePositive + falseNegative);
-        const f1 = divide(2 * precision * recall, precision + recall);
-        return { count: actualRows.length, truePositive, trueNegative, falsePositive, falseNegative, accuracy, precision, recall, f1 };
+    function describeParameters(model) {
+        const p = model.parameters || {};
+        if (model.key === "mean") return `Training-period mean: ${number(p.mean)} short tons`;
+        if (model.key === "linear") return `Intercept ${number(p.intercept)}; ${(p.coefficients || []).length} coefficients; median imputation, one-hot encoding`;
+        return `${p.n_estimators} trees; random state ${p.random_state}; median imputation, one-hot encoding`;
     }
 
     function renderModels() {
-        const rows = state.filtered;
-        const residualRows = rows.map((row) => ({
-            facility: row.facility, unit: row.unit, year: row.year, actual: toNumber(row.co2),
-            predicted: modelPrediction(row, state.model), residual: toNumber(row.co2) - modelPrediction(row, state.model)
-        })).filter((row) => Number.isFinite(row.actual) && Number.isFinite(row.predicted))
-            .sort((a, b) => Math.abs(b.residual) - Math.abs(a.residual)).slice(0, 8);
-        const trainingRows = rows.filter((row) => row.year <= 2021);
-        const validationRows = rows.filter((row) => row.year === 2022);
-        const testRows = rows.filter((row) => row.year >= 2023);
-        const classThreshold = quantile(trainingRows.map((row) => toNumber(row.co2)), 0.5);
-        const classificationResults = [
-            { name: "Majority-class baseline", description: "Always predicts the majority training class", key: "majority" },
-            { name: "Random-forest score rule", description: "Thresholds the synthetic RF-style emissions score", key: "rule" }
-        ].map((classifier) => ({
-            ...classifier,
-            train: classificationMetrics(classifier.key, trainingRows, trainingRows, classThreshold),
-            validation: classificationMetrics(classifier.key, trainingRows, validationRows, classThreshold),
-            test: classificationMetrics(classifier.key, trainingRows, testRows, classThreshold)
+        const trainButton = `<button type="button" class="primary-button" data-action="train-models"${state.training ? " disabled" : ""}>${state.training ? "Training…" : state.models.length ? "Retrain models" : "Train models"}</button>`;
+        if (!state.models.length) {
+            return `<section class="panel"><h4>Model training and evaluation</h4>
+                <p class="muted">No trained models yet. Training uses every record in the database and predicts next-year CO₂.</p>
+                ${trainButton}
+            </section>`;
+        }
+        const selected = state.models.find((model) => model.key === state.model) || state.models[0];
+        state.model = selected.key;
+        const allResults = state.models.map((model) => ({
+            key: model.key, name: modelInfo[model.key].name, parameters: describeParameters(model),
+            features: model.features || [], test: model.metrics
         }));
-        const allResults = Object.entries(modelInfo).map(([key, info]) => ({
-            key, ...info,
-            train: predictionMetrics(key, trainingRows),
-            validation: predictionMetrics(key, validationRows),
-            test: predictionMetrics(key, testRows)
-        }));
-        setResult("model-results", allResults, {
-            selectedModel: state.model,
-            classificationResults,
-            classificationThreshold: classThreshold
-        });
-        const modelOptions = Object.entries(modelInfo).map(([key, info]) =>
-            `<option value="${key}"${state.model === key ? " selected" : ""}>${escapeHtml(info.name)}</option>`
+        setResult("model-results", allResults, { selectedModel: state.model });
+        const modelOptions = state.models.map((model) =>
+            `<option value="${model.key}"${state.model === model.key ? " selected" : ""}>${escapeHtml(modelInfo[model.key].name)}</option>`
         ).join("");
-        return `<section class="panel"><h4>Demo model training and evaluation</h4>
-            <p class="muted">This frontend-only training control returns deterministic sample reports; it does not fit or persist a real machine-learning model.</p>
-            <div class="analysis-callout">Chronological demo split: train 2019–2021 · validation 2022 · test 2023–2024. Categorical variables use one-hot encoding in the example pipeline. Target-year emissions are excluded from features. Random state: 42. Pipeline: demo-v1.</div>
-            <button type="button" class="primary-button" data-action="train-demo">Run demo training flow</button>
-            <span class="muted">${state.demoTrained ? "Demo training flow completed just now; displayed scores are illustrative." : "No training request is sent."}</span>
+        const linear = state.models.find((model) => model.key === "linear");
+        const rangeRows = Object.entries(linear?.ranges || {}).map(([feature, range]) => ({ feature: numericFields[feature].label, min: range[0], max: range[1] }));
+        const predictUnits = unique(state.filtered.map((row) => row.unit));
+        if (!predictUnits.includes(state.predictUnit)) state.predictUnit = predictUnits[0] || "";
+        const fuels = unique(state.records.map((row) => row.fuel).filter(Boolean)).sort();
+        return `<section class="panel"><h4>Model training and evaluation</h4>
+            <p class="muted">Models predict a unit's next-year CO₂ from its current and previous-year data. Trained ${escapeHtml(new Date(selected.trainedAt).toLocaleString())}.</p>
+            <div class="analysis-callout">Chronological split: train ${selected.trainPeriod[0]}–${selected.trainPeriod[1]} (${selected.trainCount} rows) · test ${selected.testPeriod[0]}–${selected.testPeriod[1]} (${selected.testCount} rows). Categorical variables use one-hot encoding; missing numeric values are filled with the training median.</div>
+            ${trainButton}
             ${resultButtons()}${table([
                 { key: "name", label: "Model" },
-                { key: "train", label: "Train n · MAE · RMSE · R² · MAPE", format: (value) => `${value.count} · ${number(value.mae)} · ${number(value.rmse)} · ${number(value.r2)} · ${number(value.mape)}%` },
-                { key: "validation", label: "Validation n · MAE · RMSE · R² · MAPE", format: (value) => `${value.count} · ${number(value.mae)} · ${number(value.rmse)} · ${number(value.r2)} · ${number(value.mape)}%` },
-                { key: "test", label: "Test n · MAE · RMSE · R² · MAPE", format: (value) => `${value.count} · ${number(value.mae)} · ${number(value.rmse)} · ${number(value.r2)} · ${number(value.mape)}%` },
-                { key: "parameters", label: "Example parameters" }
+                { key: "test", label: "Test n · MAE · RMSE · R² · MAPE", format: (value) => `${value.count} · ${number(value.mae)} · ${number(value.rmse)} · ${number(value.r2, 3)} · ${number(value.mape)}%` },
+                { key: "parameters", label: "Parameters" }
             ], allResults)}
         </section>
-        <section class="panel"><h4>Classification demo · high vs. lower CO₂</h4>
-            <p class="muted">High-emission means at or above the training-period median (${number(classThreshold)} short tons). The median is derived from training rows only. The second row is a transparent score-threshold demonstration, not a trained classifier.</p>
-            ${table([
-                { key: "name", label: "Demo classifier" },
-                { key: "train", label: "Train · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` },
-                { key: "validation", label: "Validation · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` },
-                { key: "test", label: "Test · accuracy / precision / recall / F1", format: (value) => `${value.count} · ${number(value.accuracy)} / ${number(value.precision)} / ${number(value.recall)} / ${number(value.f1)}` }
-            ], classificationResults)}
-            <p class="analysis-disclaimer">Class metrics use synthetic data and a fixed training-derived threshold. They are illustrative only.</p>
+        <section class="panel"><h4>Training feature ranges</h4>
+            <p class="muted">Minima and maxima for numeric features in the training period. Categorical variables use encoded categories, not numeric ranges.</p>
+            ${table([{ key: "feature", label: "Feature" }, { key: "min", label: "Training min", format: number }, { key: "max", label: "Training max", format: number }], rangeRows)}
         </section>
-        <section class="panel"><h4>Example training feature ranges</h4>
-            <p class="muted">Synthetic minima and maxima for numeric features in the training period. Categorical variables use encoded categories, not numeric ranges.</p>
-            ${table([{ key: "feature", label: "Feature" }, { key: "min", label: "Training min", format: number }, { key: "max", label: "Training max", format: number }], Object.entries(trainingRanges).map(([feature, range]) => ({ feature: numericFields[feature].label, min: range[0], max: range[1] })))}
-            <p class="muted">Demo pipeline: frontend-demo-v1 · artifact path: browser-only reference; no joblib model is created or loaded.</p>
-        </section>
-        <section class="panel"><h4>Model details and demo prediction</h4>
+        <section class="panel"><h4>Model details and prediction</h4>
             <form class="analysis-inline-form" data-analysis-form="predict">
                 <label>Model<select name="model">${modelOptions}</select></label>
-                <label>Previous-year CO₂ (tons)<input name="previousCo2" type="number" min="0" value="75000"></label>
-                <label>Gross load (MWh)<input name="gross" type="number" min="0" required value="180000"></label>
-                <label>Heat input (mmBtu)<input name="heatInput" type="number" min="0" required value="1750000"></label>
-                <label>Operating time (hours)<input name="operatingTime" type="number" min="0" max="8760" required value="7200"></label>
-                <label>Fuel<select name="fuel">${selectOptions(["Coal", "Natural Gas", "Fuel Oil"], "Coal")}</select></label>
-                <label>Controls<select name="controls">${selectOptions(["Yes", "No"], "Yes")}</select></label>
-                <button class="primary-button" type="submit">Predict demo emissions</button>
+                <label>Unit (uses its latest year)<select name="unit">${selectOptions(predictUnits, state.predictUnit)}</select></label>
+                <label>Previous-year CO₂ (tons)<input name="previousCo2" type="number" min="0" placeholder="unit value"></label>
+                <label>Gross load (MWh)<input name="gross" type="number" min="0" placeholder="unit value"></label>
+                <label>Heat input (mmBtu)<input name="heatInput" type="number" min="0" placeholder="unit value"></label>
+                <label>Operating time (hours)<input name="operatingTime" type="number" min="0" placeholder="unit value"></label>
+                <label>Fuel<select name="fuel">${selectOptions(fuels, "", "Unit's fuel")}</select></label>
+                <label>Controls<select name="controls">${selectOptions(["Yes", "No"], "", "Unit's controls")}</select></label>
+                <button class="primary-button" type="submit">Predict next-year CO₂</button>
             </form>
+            <p class="muted">Leave a field blank to use the unit's own value.</p>
             <div id="predictionResult" class="analysis-callout" hidden></div>
-            <p class="analysis-disclaimer">Predictions describe learned associations only; they do not establish causation. This form uses a simplified synthetic formula, not a trained model.</p>
+            <p class="analysis-disclaimer">Predictions describe learned associations only; they do not establish causation.</p>
             ${table([
-                { key: "name", label: "Model" }, { key: "features", label: "Example features", format: (value) => value.join(", ") },
-                { key: "parameters", label: "Parameters" }, { key: "test", label: "Demo test MAE / RMSE / R²", format: (value) => `${number(value.mae)} / ${number(value.rmse)} / ${number(value.r2)}` }
+                { key: "name", label: "Model" }, { key: "features", label: "Features", format: (value) => value.join(", ") },
+                { key: "parameters", label: "Parameters" }
             ], allResults)}
         </section>
         <section class="panel"><h4>Error analysis · ${escapeHtml(modelInfo[state.model].name)}</h4>
-            <p class="muted">Largest absolute residuals in the filtered synthetic sample; actual and predicted values are both shown.</p>
+            <p class="muted">Largest absolute residuals on the test years. Year is the input year; actual and predicted values are for the following year.</p>
             ${table([
-                { key: "facility", label: "Facility" }, { key: "unit", label: "Unit" }, { key: "year", label: "Year" },
+                { key: "unit", label: "Unit" }, { key: "year", label: "Year" },
                 { key: "actual", label: "Actual CO₂ (t)", format: number }, { key: "predicted", label: "Predicted CO₂ (t)", format: number },
                 { key: "residual", label: "Residual (t)", format: number }
-            ], residualRows)}
+            ], selected.residuals || [])}
         </section>`;
     }
 
@@ -910,53 +795,15 @@
             ["gross", "Gross load (MWh)"], ["heatInput", "Heat input (mmBtu)"], ["operatingTime", "Operating time (hours)"],
             ["previousCo2", "Previous-year CO₂ (tons)"], ["previousSo2", "Previous-year SO₂ (tons)"], ["previousNox", "Previous-year NOₓ (tons)"]
         ].map(([key, label]) => `<option value="${key}"${state.scenario.feature === key ? " selected" : ""}>${label}</option>`).join("");
-        const unitChoices = unique(state.filtered.map((row) => row.unit));
-        if (!unitChoices.includes(state.scenario.baselineUnit)) state.scenario.baselineUnit = unitChoices[0] || "";
-        const unitRows = state.filtered.filter((row) => row.unit === state.scenario.baselineUnit);
-        const baseline = unitRows.find((row) => Number.isFinite(toNumber(row[state.scenario.feature]))) || unitRows[0];
-        const baseValue = baseline ? toNumber(baseline[state.scenario.feature]) : Number.NaN;
-        const low = trainingRanges[state.scenario.feature][0];
-        const high = trainingRanges[state.scenario.feature][1];
+        const { unitChoices, baseline, low, high, minValue, maxValue, stepValue } = scenarioInputs();
         const mode = state.scenario.mode;
-        const minValue = state.scenario.min !== "" ? Number(state.scenario.min) : Number.isFinite(baseValue) ? Math.max(low, baseValue - 30000) : low;
-        const maxValue = state.scenario.max !== "" ? Number(state.scenario.max) : Number.isFinite(baseValue) ? Math.min(high, baseValue + 30000) : high;
-        const values = mode === "percent"
-            ? [baseValue * (1 - Number(state.scenario.percent) / 100), baseValue, baseValue * (1 + Number(state.scenario.percent) / 100)]
-            : buildRange(minValue, maxValue, Number(state.scenario.step), baseValue);
-        const curveRows = values.map((value) => {
-            const prediction = baseline ? modelPrediction({ ...baseline, [state.scenario.feature]: value }, state.model) : Number.NaN;
-            const outOfRange = !Number.isFinite(value) || value < low || value > high;
-            return {
-                input: value, prediction, baseline: value === baseValue, outOfRange,
-                warning: outOfRange ? `Outside training range (${number(low)}–${number(high)}); extrapolation may be unreliable.` : "Within stored training range."
-            };
-        });
-        const baselinePrediction = baseline ? modelPrediction(baseline, state.model) : Number.NaN;
-        const scenarioCases = baseline ? [
-            { name: "Baseline", row: { ...baseline } },
-            { name: "Gross load +10%", row: { ...baseline, gross: Number(baseline.gross) * 1.1 } },
-            { name: "Heat input −5%", row: { ...baseline, heatInput: Number(baseline.heatInput) * 0.95 } },
-            { name: "Fuel changed to natural gas", row: { ...baseline, fuel: baseline.fuel === "Natural Gas" ? "Coal" : "Natural Gas" } },
-            { name: "Controls changed", row: { ...baseline, hasControls: !baseline.hasControls, controls: baseline.hasControls ? "None" : "SCR / scrubber" } },
-            { name: "Combined high-efficiency", row: { ...baseline, gross: Number(baseline.gross) * 0.9, heatInput: Number(baseline.heatInput) * 0.9, fuel: "Natural Gas", hasControls: true } }
-        ].map(({ name, row }) => {
-            const prediction = modelPrediction(row, state.model);
-            const grossValue = toNumber(row.gross);
-            const heatValue = toNumber(row.heatInput);
-            const outOfRange = !Number.isFinite(grossValue) || !Number.isFinite(heatValue) ||
-                grossValue < trainingRanges.gross[0] || grossValue > trainingRanges.gross[1] ||
-                heatValue < trainingRanges.heatInput[0] || heatValue > trainingRanges.heatInput[1];
-            return {
-                scenario: name, predicted: prediction,
-                change: prediction - baselinePrediction,
-                percent: divide(prediction - baselinePrediction, baselinePrediction) * 100,
-                outOfRange,
-                warning: outOfRange ? "Scenario exceeds stored training ranges; treat as extrapolation." : "Within stored training ranges."
-            };
-        }) : [];
+        const sens = state.sensitivity || { curve: [], scenarios: [], error: "" };
+        const curveRows = sens.curve;
+        const scenarioCases = sens.scenarios;
+        const trainedModel = state.models.find((model) => model.key === state.model);
         setResult("sensitivity-scenarios", scenarioCases, {
             sensitivity: curveRows, baselineUnit: baseline?.unit || null, model: modelInfo[state.model].name,
-            modelFeatures: modelInfo[state.model].features, modelParameters: modelInfo[state.model].parameters
+            modelFeatures: trainedModel?.features, modelParameters: trainedModel?.parameters
         });
         return `<section class="panel"><h4>One-at-a-time sensitivity</h4>
             <p class="analysis-disclaimer">Shows model behavior as one input changes while other inputs stay fixed; it is not a causal effect.</p>
@@ -967,14 +814,15 @@
                 <label>Range mode<select name="mode">${selectOptions(["range", "percent"], mode)}</select></label>
                 <label>Minimum<input name="min" type="number" min="0" value="${escapeHtml(minValue)}"></label>
                 <label>Maximum<input name="max" type="number" min="0" value="${escapeHtml(maxValue)}"></label>
-                <label>Step<input name="step" type="number" min="1" value="${escapeHtml(state.scenario.step)}"></label>
+                <label>Step<input name="step" type="number" min="1" value="${escapeHtml(stepValue)}"></label>
                 <label>Percent change ±<input name="percent" type="number" min="1" max="100" value="${escapeHtml(state.scenario.percent)}"></label>
                 <button class="primary-button" type="submit">Update curve</button>
             </form>
             <p class="muted">Baseline unit: ${escapeHtml(baseline?.unit || "No filtered unit")} · training range ${number(low)}–${number(high)}. Points outside this range are flagged.</p>
+            ${state.sensLoading ? '<p class="muted">Loading predictions…</p>' : ""}${sens.error ? `<div class="analysis-callout warning">${escapeHtml(sens.error)}</div>` : ""}
             ${resultButtons()}
-            <div class="analysis-chart-wrap"><canvas id="sensitivityDemoChart" aria-label="One-at-a-time sensitivity curve" role="img"></canvas></div>
-            <button type="button" class="secondary-button" data-export="image" data-chart-id="sensitivityDemoChart">Download sensitivity image</button>
+            <div class="analysis-chart-wrap"><canvas id="sensitivityChart" aria-label="One-at-a-time sensitivity curve" role="img"></canvas></div>
+            <button type="button" class="secondary-button" data-export="image" data-chart-id="sensitivityChart">Download sensitivity image</button>
             ${table([
                 { key: "input", label: numericFields[state.scenario.feature].label, format: number },
                 { key: "prediction", label: "Predicted CO₂ (tons)", format: number },
@@ -984,8 +832,8 @@
         </section>
         <section class="panel"><h4>What-if scenario comparison</h4>
             <p class="muted">Gross load +10%, heat input −5%, category changes, and a combined high-efficiency example. Percentage change = (scenario − baseline) ÷ baseline × 100.</p>
-            <div class="analysis-chart-wrap"><canvas id="scenarioDemoChart" aria-label="Scenario comparison" role="img"></canvas></div>
-            <button type="button" class="secondary-button" data-export="image" data-chart-id="scenarioDemoChart">Download scenario image</button>
+            <div class="analysis-chart-wrap"><canvas id="scenarioChart" aria-label="Scenario comparison" role="img"></canvas></div>
+            <button type="button" class="secondary-button" data-export="image" data-chart-id="scenarioChart">Download scenario image</button>
             ${table([
                 { key: "scenario", label: "Scenario" }, { key: "predicted", label: "Predicted CO₂ (tons)", format: number },
                 { key: "change", label: "Absolute change", format: number }, { key: "percent", label: "Percent change", format: (value) => Number.isFinite(value) ? `${number(value)}%` : "—" },
@@ -1010,7 +858,7 @@
         const types = [
             ["line", "Line"], ["groupedBar", "Grouped bar"], ["histogram", "Histogram"],
             ["box", "Box plot"], ["scatter", "Scatter"], ["correlation", "Correlation matrix"],
-            ["ranking", "Ranking"], ["state", "State aggregates"], ["map", "Synthetic facility points"]
+            ["ranking", "Ranking"], ["state", "State aggregates"], ["map", "Facility points (state centroids)"]
         ];
         const variableOptions = Object.entries(numericFields).map(([key, item]) =>
             `<option value="${key}"${state.chartOptions.variable === key ? " selected" : ""}>${escapeHtml(item.label)}</option>`
@@ -1020,7 +868,7 @@
         ).join("");
         setResult("chart-data", [], { chartType: state.chartOptions.type, variable: state.chartOptions.variable });
         return `<section class="panel"><h4>Charts and exports</h4>
-            <p class="muted">All charts use the currently filtered synthetic records. Chart data and exports carry the active filters and method notes.</p>
+            <p class="muted">All charts use the currently filtered records. Chart data and exports carry the active filters and method notes.</p>
             <form class="analysis-inline-form" data-analysis-form="chart">
                 <label>Chart type<select name="type">${types.map(([value, label]) => `<option value="${value}"${value === state.chartOptions.type ? " selected" : ""}>${label}</option>`).join("")}</select></label>
                 <label>Variable<select name="variable">${variableOptions}</select></label>
@@ -1028,7 +876,7 @@
                 <button class="primary-button" type="submit">Build chart</button>
             </form>
             <div id="analysisChartDescription" class="analysis-callout"></div>
-            <div class="analysis-chart-wrap" id="analysisChartArea"><canvas id="analysisDemoChart" role="img" aria-label="Analysis chart"></canvas></div>
+            <div class="analysis-chart-wrap" id="analysisChartArea"><canvas id="analysisChart" role="img" aria-label="Analysis chart"></canvas></div>
             <div class="analysis-chart-data" id="analysisChartDataTable"></div>
             <div class="table-heading"><h4>Download current chart data or analytical result</h4></div>
             ${resultButtons()}
@@ -1059,15 +907,17 @@
         });
         const max = Math.max(1, ...[...totals.values()].map((item) => item.total));
         const points = [...totals.entries()].map(([facility, details]) => {
-            const [longitude, latitude] = stateCoordinates[details.state];
-            const facilityIndex = Math.max(0, facilities.findIndex((item) => item.name === facility));
+            const centroid = stateCoordinates[details.state];
+            if (!centroid) return "";
+            const [longitude, latitude] = centroid;
+            const facilityIndex = [...totals.keys()].indexOf(facility);
             const offset = (facilityIndex % 5 - 2) * 0.11;
             const x = 70 + (longitude + 91 + offset) * 28;
             const y = 250 - (latitude - 34 + offset) * 25;
             const radius = 6 + Math.sqrt(details.total / max) * 12;
-            return `<g><circle cx="${x}" cy="${y}" r="${radius}" fill="#386c47" fill-opacity=".78" stroke="#fff" stroke-width="2"><title>${escapeHtml(facility)} (${escapeHtml(details.state)}): ${number(details.total)} synthetic short tons CO₂</title></circle><text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">${facilityIndex + 1}</text></g>`;
+            return `<g><circle cx="${x}" cy="${y}" r="${radius}" fill="#386c47" fill-opacity=".78" stroke="#fff" stroke-width="2"><title>${escapeHtml(facility)} (${escapeHtml(details.state)}): ${number(details.total)} short tons CO₂</title></circle><text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">${facilityIndex + 1}</text></g>`;
         }).join("");
-        return `<svg viewBox="0 0 430 290" role="img" aria-label="Synthetic facilities plotted near approximate state centroids"><rect width="430" height="290" rx="8" fill="#f7f9f7"/><text x="14" y="22" fill="#68736e" font-size="12">Synthetic facility points · approximate centroids · size = CO₂</text>${points}</svg>`;
+        return `<svg viewBox="0 0 430 290" role="img" aria-label="Facilities plotted near approximate state centroids"><rect width="430" height="290" rx="8" fill="#f7f9f7"/><text x="14" y="22" fill="#68736e" font-size="12">Facility points · approximate state centroids · size = CO₂</text>${points}</svg>`;
     }
 
     function buildChart() {
@@ -1262,7 +1112,7 @@
                 data: { datasets: [{ label: "Unit-year records", data: chartData, backgroundColor: "#386c47" }] },
                 options: { ...baseChartOptions("Gross load (MWh)", "CO₂ (short tons)"), plugins: { tooltip: { callbacks: { label: (context) => `${context.raw.label}: ${number(context.raw.x)} MWh, ${number(context.raw.y)} tons` } } } }
             };
-            description.textContent = "Gross load versus CO₂ for complete synthetic unit-year records.";
+            description.textContent = "Gross load versus CO₂ for complete unit-year records.";
         } else if (type === "ranking" || type === "state") {
             seriesLabels = [variableLabel];
             tooltipFields = ["group", "total"];
@@ -1275,14 +1125,13 @@
             description.textContent = type === "state" ? `State totals for ${variableLabel} (${variableUnit}).` : `Top groups ranked by total ${variableLabel} (${variableUnit}).`;
         } else if (type === "map") {
             resultUnits = "short tons CO₂";
-            seriesLabels = ["Synthetic facility CO₂ totals"];
+            seriesLabels = ["Facility CO₂ totals"];
             tooltipFields = ["facility", "state", "latitude", "longitude", "co2"];
             area.innerHTML = svgStatePoints(rows);
-            description.textContent = "Synthetic facility points are offset from approximate state centroids; they are illustrative, not facility coordinates or a geographic boundary map.";
-            tableRows = [...groupsBy(rows, (row) => row.facility).entries()].map(([facility, members]) => {
+            description.textContent = "Facility points are offset from approximate state centroids; they are not facility coordinates or a geographic boundary map.";
+            tableRows = [...groupsBy(rows, (row) => row.facility).entries()].map(([facility, members], facilityIndex) => {
                 const stateCode = members[0].state;
-                const [longitude, latitude] = stateCoordinates[stateCode];
-                const facilityIndex = Math.max(0, facilities.findIndex((item) => item.name === facility));
+                const [longitude, latitude] = stateCoordinates[stateCode] || [Number.NaN, Number.NaN];
                 const offset = (facilityIndex % 5 - 2) * 0.11;
                 return {
                     facility, state: stateCode, latitude: Number((latitude + offset).toFixed(2)),
@@ -1292,8 +1141,8 @@
             });
         }
         if (config) {
-            area.innerHTML = `<canvas id="analysisDemoChart" role="img" aria-label="${escapeHtml(description.textContent)}"></canvas>`;
-            state.chart = new Chart($("#analysisDemoChart"), config);
+            area.innerHTML = `<canvas id="analysisChart" role="img" aria-label="${escapeHtml(description.textContent)}"></canvas>`;
+            state.chart = new Chart($("#analysisChart"), config);
         }
         state.lastResult = {
             kind: "chart-data", rows: tableRows,
@@ -1329,6 +1178,7 @@
     }
 
     function metadata() {
+        const trained = state.models.find((model) => model.key === state.model);
         return {
             analysis_date: new Date().toISOString(),
             dataset_id: currentFilters().dataset,
@@ -1340,15 +1190,14 @@
             applied_filters: currentFilters(),
             indicator_definitions: derivedDefinitions,
             model_name: state.lastResult.model || modelInfo[state.model]?.name || null,
-            model_features: state.lastResult.modelFeatures || modelInfo[state.model]?.features || [],
-            model_parameters: state.lastResult.modelParameters || modelInfo[state.model]?.parameters || null,
-            train_period: "2019–2021 (demo)",
-            validation_period: "2022 (demo)",
-            test_period: "2023–2024 (demo)",
-            pipeline_version: "frontend-demo-v1",
+            model_features: state.lastResult.modelFeatures || trained?.features || [],
+            model_parameters: state.lastResult.modelParameters || trained?.parameters || null,
+            train_period: trained ? trained.trainPeriod.join("–") : null,
+            test_period: trained ? trained.testPeriod.join("–") : null,
+            pipeline_version: trained?.parameters?.pipeline_version ?? null,
             method: state.lastResult.title || state.lastResult.kind,
-            assumptions: "Synthetic values and simplified demo calculations; missing values are excluded from numeric summaries.",
-            limitations: "Not trained on EPA records; not official TRACI factors; descriptive associations are not causal."
+            assumptions: "Prediction target is next-year CO₂; features use the current and previous year only; chronological train/test split; missing values are excluded from numeric summaries.",
+            limitations: "Descriptive and predictive associations are not causal; TRACI results are potential-impact estimates, not measured harm."
         };
     }
 
@@ -1435,7 +1284,7 @@
 
     function getSavedAnalyses() {
         try {
-            return JSON.parse(localStorage.getItem("epaData.demoSavedAnalyses") || "[]");
+            return JSON.parse(localStorage.getItem("epaData.savedAnalyses") || "[]");
         } catch (error) {
             status.textContent = `Could not read saved analyses from this browser: ${error.message}`;
             return [];
@@ -1454,9 +1303,97 @@
         status.classList.toggle("err", error);
     }
 
+    function scenarioInputs() {
+        const unitChoices = unique(state.filtered.map((row) => row.unit));
+        if (!unitChoices.includes(state.scenario.baselineUnit)) state.scenario.baselineUnit = unitChoices[0] || "";
+        const feature = state.scenario.feature;
+        const unitRows = state.filtered.filter((row) => row.unit === state.scenario.baselineUnit)
+            .sort((a, b) => b.year - a.year);
+        const baseline = unitRows.find((row) => Number.isFinite(toNumber(row[feature]))) || unitRows[0];
+        const baseValue = baseline ? toNumber(baseline[feature]) : Number.NaN;
+        const low = trainingRanges[feature][0];
+        const high = trainingRanges[feature][1];
+        const minValue = state.scenario.min !== "" ? Number(state.scenario.min) : Number.isFinite(baseValue) ? Math.round(baseValue * 0.8) : low;
+        const maxValue = state.scenario.max !== "" ? Number(state.scenario.max) : Number.isFinite(baseValue) ? Math.round(baseValue * 1.2) : high;
+        const stepValue = state.scenario.step !== "" ? state.scenario.step : String(Math.max(1, Math.round((maxValue - minValue) / 10)));
+        return { unitChoices, baseline, low, high, minValue, maxValue, stepValue };
+    }
+
+    async function loadSensitivity() {
+        state.sensLoading = true;
+        const { baseline, minValue, maxValue, stepValue } = scenarioInputs();
+        const result = { curve: [], scenarios: [], error: "" };
+        if (!baseline) {
+            result.error = "No filtered unit to use as a baseline.";
+        } else {
+            const mode = state.scenario.mode;
+            const fields = { model: state.model, baseline: JSON.stringify(baseline), feature: state.scenario.feature, mode };
+            if (mode === "percent") fields.percent = state.scenario.percent;
+            else Object.assign(fields, { min: minValue, max: maxValue, step: stepValue });
+            const [oat, scenarios] = await Promise.allSettled([
+                apiRequest("/sensitivity/oat", { form: formWith(fields) }),
+                apiRequest("/sensitivity/scenarios", { form: formWith({ model: state.model, baseline: JSON.stringify(baseline) }) })
+            ]);
+            if (oat.status === "fulfilled") result.curve = oat.value.items;
+            else result.error = oat.reason.message;
+            if (scenarios.status === "fulfilled") result.scenarios = scenarios.value.items;
+            else result.error = result.error || scenarios.reason.message;
+        }
+        state.sensitivity = result;
+        state.sensLoading = false;
+        renderActive();
+    }
+
+    async function predictFromForm(values) {
+        const base = state.records.filter((row) => row.unit === values.unit).sort((a, b) => b.year - a.year)[0];
+        renderActive();
+        const output = $("#predictionResult");
+        output.hidden = false;
+        if (!base) {
+            output.textContent = "Choose a unit first.";
+            return;
+        }
+        const record = { ...base };
+        ["previousCo2", "gross", "heatInput", "operatingTime"].forEach((key) => {
+            if (values[key] !== "") record[key] = Number(values[key]);
+        });
+        if (values.fuel) record.fuel = values.fuel;
+        if (values.controls) record.hasControls = values.controls === "Yes";
+        try {
+            const data = await apiRequest("/predict", { form: formWith({ model: values.model, records: JSON.stringify([record]) }) });
+            const item = data.items[0];
+            output.textContent = `${modelInfo[values.model].name}: estimated ${base.year + 1} CO₂ for ${base.unit} = ${number(item.prediction)} short tons. ${item.warning}`;
+        } catch (error) {
+            output.textContent = error.message;
+        }
+    }
+
+    async function loadModels() {
+        const data = await apiRequest("/models", { method: "GET" });
+        state.models = data.items;
+        const linear = state.models.find((model) => model.key === "linear");
+        if (linear && linear.ranges) trainingRanges = linear.ranges;
+    }
+
+    async function trainModels() {
+        state.training = true;
+        renderActive();
+        try {
+            await apiRequest("/models/train");
+            await loadModels();
+            state.sensitivity = null;
+            notify("Models trained.");
+        } catch (error) {
+            notify(`Training failed: ${error.message}`, true);
+        } finally {
+            state.training = false;
+            renderActive();
+        }
+    }
+
     async function loadFactorsExcel() {
         const data = await apiRequest("/traci/factors", { method: "GET" });
-        factors = data.items.length ? data.items : demoFactors;
+        factors = data.items;
         usingUploadedFactors = data.items.length > 0;
     }
 
@@ -1512,6 +1449,7 @@
             scenarios: renderSensitivityScenarios,
             charts: renderCharts
         };
+        if (state.tab === "scenarios" && !state.sensitivity && !state.sensLoading) loadSensitivity();
         const render = renderers[state.tab];
         content.innerHTML = render ? render() : renderOverview();
         if (state.tab === "compare") refreshCompareGroups();
@@ -1521,8 +1459,8 @@
 
     function drawSensitivityAndScenarios() {
         const values = state.lastResult.sensitivity || [];
-        const sensitivityCanvas = $("#sensitivityDemoChart");
-        const scenarioCanvas = $("#scenarioDemoChart");
+        const sensitivityCanvas = $("#sensitivityChart");
+        const scenarioCanvas = $("#scenarioChart");
         if (sensitivityCanvas && values.length) {
             const baselineIndex = values.findIndex((row) => row.baseline);
             const baselineRow = values[baselineIndex];
@@ -1609,7 +1547,7 @@
         }
     }
 
-    function updateAnalysisForm(form) {
+    function updateAnalysisForm(form, changed = "") {
         const values = Object.fromEntries(new FormData(form).entries());
         if (form.dataset.analysisForm === "statistics") {
             const invalid = values.percentiles.split(",").some((part) => {
@@ -1623,21 +1561,13 @@
             state.stats = values;
         } else if (form.dataset.analysisForm === "compare") {
             state.compare = values;
+            refreshCompareGroups(); // picks valid Group A/B when the dimension changed
         } else if (form.dataset.analysisForm === "impact") {
             state.impact = values;
         } else if (form.dataset.analysisForm === "predict") {
             state.model = values.model;
-            const record = {
-                previousCo2: Number(values.previousCo2),
-                gross: Number(values.gross), heatInput: Number(values.heatInput),
-                operatingTime: Number(values.operatingTime), fuel: values.fuel,
-                hasControls: values.controls === "Yes"
-            };
-            const prediction = modelPrediction(record, state.model);
-            renderActive();
-            const output = $("#predictionResult");
-            output.hidden = false;
-            output.textContent = `${modelInfo[state.model].name}: estimated demo CO₂ = ${number(prediction)} short tons. This is a frontend illustration, not a real trained-model prediction.`;
+            state.predictUnit = values.unit;
+            predictFromForm(values);
             return;
         } else if (form.dataset.analysisForm === "sensitivity") {
             const min = Number(values.min);
@@ -1653,7 +1583,10 @@
                 return;
             }
             state.model = values.model;
+            // a new feature or unit needs fresh default min / max / step
+            if (["feature", "baselineUnit"].includes(changed)) Object.assign(values, { min: "", max: "", step: "" });
             state.scenario = { ...values };
+            state.sensitivity = null;
         } else if (form.dataset.analysisForm === "chart") {
             state.chartOptions = values;
         }
@@ -1669,7 +1602,6 @@
         $("#analysisResetFilters").addEventListener("click", () => {
             filterForm.reset();
             $("#analysisDataset").selectedIndex = 0;
-            //$("#analysisDataset").value = "campd-demo";
             ["fromYear", "toYear", "state", "facility", "unit", "fuel", "unitType", "control", "program"].forEach((name) => {
                 filterForm.elements.namedItem(name).value = "";
             });
@@ -1680,7 +1612,7 @@
         });
         $("#analysisDataset").addEventListener("change", refreshFilterOptions);
         $("#analysisSaveCurrent").addEventListener("click", () => {
-            const name = prompt("Name this saved demo analysis:");
+            const name = prompt("Name this saved analysis:");
             if (!name || !name.trim()) return;
             const saved = getSavedAnalyses();
             const item = {
@@ -1698,7 +1630,7 @@
                 resultSnapshot: normalizeForJson(state.lastResult)
             };
             try {
-                localStorage.setItem("epaData.demoSavedAnalyses", JSON.stringify([...saved, item]));
+                localStorage.setItem("epaData.savedAnalyses", JSON.stringify([...saved, item]));
                 refreshSavedSelect();
                 savedSelect.value = item.id;
                 notify(`Saved "${item.name}" in this browser.`);
@@ -1752,7 +1684,7 @@
                 return;
             }
             try {
-                localStorage.setItem("epaData.demoSavedAnalyses", JSON.stringify(remaining));
+                localStorage.setItem("epaData.savedAnalyses", JSON.stringify(remaining));
                 refreshSavedSelect();
                 notify("Deleted the saved analysis from this browser.");
             } catch (error) {
@@ -1780,10 +1712,8 @@
                 return;
             }
             if (event.target.closest('[data-action="reset-impact-factors"]')) {
-                factors = demoFactors;
-                usingUploadedFactors = false;
-                renderActive();
-                notify("Restored the illustrative demo TRACI factors.");
+                loadFactorsExcel().then(renderActive);
+                notify("Reloaded the stored TRACI factors.");
                 return;
             }
             if (event.target.closest('[data-action="download-impact-template"]')) {
@@ -1794,15 +1724,15 @@
                 );
                 return;
             }
-            if (event.target.closest('[data-action="train-demo"]')) {
-                state.demoTrained = true;
-                renderActive();
+            if (event.target.closest('[data-action="train-models"]')) {
+                trainModels();
             }
         });
         content.addEventListener("change", (event) => {
-            const impactForm = event.target.closest('[data-analysis-form="impact"]');
-            if (impactForm && event.target.tagName === "SELECT") {
-                updateAnalysisForm(impactForm);
+            // every analysis form updates as soon as a field changes (the prediction form keeps its button)
+            const liveForm = event.target.closest("[data-analysis-form]");
+            if (liveForm && liveForm.dataset.analysisForm !== "predict" && event.target.type !== "file") {
+                updateAnalysisForm(liveForm, event.target.name);
                 return;
             }
 

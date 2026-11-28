@@ -764,43 +764,10 @@ function updateChart(rows) {
     trendChart.update();
 }
 
-/* ---------- predictions: synthetic demo visualizations ---------- */
+/* ---------- predictions: charts built from the trained models in the back end ---------- */
 
-const predictionModels = {
-    baseline: { name: "Baseline", mae: 8.9, rmse: 12.2, r2: 0.62 },
-    linear: { name: "Linear Regression", mae: 6.7, rmse: 9.5, r2: 0.78 },
-    rf: { name: "Random Forest", mae: 4.8, rmse: 7.1, r2: 0.91 },
-    gb: { name: "Gradient Boosting", mae: 5.1, rmse: 7.6, r2: 0.89 }
-};
-const predictionActual = [18, 24, 29, 34, 39, 43, 47, 52, 58, 63, 68, 74, 79, 84, 91, 96];
-const predictionValues = {
-    baseline: [24, 26, 31, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84],
-    linear: [20, 22, 31, 32, 41, 40, 49, 50, 56, 65, 66, 76, 77, 86, 89, 98],
-    rf: [17, 25, 28, 35, 38, 44, 46, 53, 57, 62, 69, 73, 81, 82, 93, 94],
-    gb: [19, 23, 30, 33, 40, 42, 48, 51, 59, 64, 67, 75, 78, 85, 90, 97]
-};
-const sensitivityData = {
-    load: {
-        label: "Gross load (MWh)",
-        values: [500, 600, 700, 800, 900, 1000, 1100],
-        baseline: 800,
-        predictions: [42, 48, 55, 62, 69, 76, 83]
-    },
-    so2: {
-        label: "SO₂ emissions (tons)",
-        values: [10, 20, 30, 40, 50, 60, 70],
-        baseline: 40,
-        predictions: [48, 53, 58, 62, 67, 72, 77]
-    },
-    nox: {
-        label: "NOₓ emissions (tons)",
-        values: [5, 10, 15, 20, 25, 30, 35],
-        baseline: 20,
-        predictions: [50, 54, 59, 62, 66, 71, 75]
-    }
-};
-const scenarioLabels = ["Baseline", "Higher load", "Improved controls", "Lower fuel use", "Combined change"];
-const scenarioValues = [62, 75, 49, 54, 41];
+let realModels = [], baselineRow = null, scenarioItems = [];
+const predictionLabels = { mean: "Mean baseline", linear: "Linear Regression", rf: "Random Forest" };
 let predictionCharts = null;
 
 function predictionChartOptions(scales = {}) {
@@ -832,41 +799,93 @@ function selectedPredictionModel() {
 }
 
 function updatePredictionSummary() {
-    const model = predictionModels[selectedPredictionModel()];
-    document.getElementById("predictionModelName").textContent = model.name;
-    document.getElementById("predictionMae").textContent = `${model.mae.toFixed(1)} tons`;
-    document.getElementById("predictionR2").textContent = model.r2.toFixed(2);
+    const model = realModels.find((m) => m.key === selectedPredictionModel());
+    if (!model) {
+        return;
+    }
+    document.getElementById("predictionModelName").textContent = predictionLabels[model.key];
+    document.getElementById("predictionMae").textContent = `${model.metrics.mae.toFixed(1)} tons`;
+    document.getElementById("predictionR2").textContent = model.metrics.r2.toFixed(2);
 }
 
 function updatePredictionScatter() {
     const modelKey = selectedPredictionModel();
-    predictionCharts.scatter.data.datasets[0].data = predictionActual.map((actual, index) => ({
-        x: actual,
-        y: predictionValues[modelKey][index]
-    }));
+    const model = realModels.find((m) => m.key === modelKey);
+    const points = ((model && model.residuals) || []).map((r) => ({ x: r.actual, y: r.predicted }));
+    const top = Math.max(1, ...points.flatMap((p) => [p.x, p.y]));
+    predictionCharts.scatter.data.datasets[0].data = points;
+    predictionCharts.scatter.data.datasets[1].data = [{ x: 0, y: 0 }, { x: top, y: top }];
     predictionCharts.scatter.update();
     updatePredictionSummary();
 }
 
-function updateSensitivityChart() {
-    const data = sensitivityData[document.getElementById("predictionFeatureSelect").value];
-    const baselineIndex = data.values.indexOf(data.baseline);
-    predictionCharts.sensitivity.data.labels = data.values;
-    predictionCharts.sensitivity.data.datasets[0].data = data.predictions;
-    predictionCharts.sensitivity.data.datasets[1].data = data.values.map((value, index) =>
-        index === baselineIndex ? data.predictions[index] : null
-    );
-    predictionCharts.sensitivity.options.scales.x.title = {
-        display: true,
-        text: data.label
-    };
-    predictionCharts.sensitivity.update();
+// API: POST /sensitivity/oat, form fields model, baseline (JSON), feature, mode, min, max, step
+async function updateSensitivityChart() {
+    const select = document.getElementById("predictionFeatureSelect");
+    const value = Number(baselineRow[select.value]);
+    if (!Number.isFinite(value) || value <= 0) {
+        showMessage("The baseline record has no value for this input.", true);
+        return;
+    }
+    try {
+        const data = await apiRequest("/sensitivity/oat", {
+            form: formWith({
+                model: selectedPredictionModel(), baseline: JSON.stringify(baselineRow), feature: select.value,
+                mode: "range", min: value * 0.5, max: value * 1.5, step: value * 0.1
+            })
+        });
+        predictionCharts.sensitivity.data.labels = data.items.map((item) => item.input);
+        predictionCharts.sensitivity.data.datasets[0].data = data.items.map((item) => item.prediction);
+        predictionCharts.sensitivity.data.datasets[1].data = data.items.map((item) => (item.baseline ? item.prediction : null));
+        predictionCharts.sensitivity.options.scales.x.title = { display: true, text: select.selectedOptions[0].text };
+        predictionCharts.sensitivity.update();
+    } catch (error) {
+        showMessage(error.message, true);
+    }
 }
 
-function renderPredictionCharts() {
+// API: POST /sensitivity/scenarios, form fields model, baseline (JSON)
+async function updateScenarioChart() {
+    try {
+        const data = await apiRequest("/sensitivity/scenarios", {
+            form: formWith({ model: selectedPredictionModel(), baseline: JSON.stringify(baselineRow) })
+        });
+        scenarioItems = data.items;
+        predictionCharts.scenarios.data.labels = scenarioItems.map((item) => item.scenario);
+        predictionCharts.scenarios.data.datasets[0].data = scenarioItems.map((item) => item.predicted);
+        predictionCharts.scenarios.update();
+    } catch (error) {
+        showMessage(error.message, true);
+    }
+}
+
+// API: GET /models and GET /analysis/records (baseline = latest complete record)
+async function loadPredictionData() {
+    realModels = (await apiRequest("/models", { method: "GET" })).items;
+    const rows = (await apiRequest("/analysis/records", { method: "GET" })).items;
+    const complete = rows.filter((r) => ["gross", "heatInput", "operatingTime", "previousCo2", "previousSo2", "previousNox"].every((k) => Number.isFinite(Number(r[k]))));
+    baselineRow = complete.sort((a, b) => b.year - a.year)[0] || null;
+    document.getElementById("predictionModelSelect").innerHTML =
+        realModels.map((m) => `<option value="${m.key}">${predictionLabels[m.key] || m.key}</option>`).join("");
+}
+
+async function renderPredictionCharts() {
+    try {
+        await loadPredictionData();
+    } catch (error) {
+        showMessage(error.message, true);
+        return;
+    }
+    if (!realModels.length || !baselineRow) {
+        showMessage("Train models first (Analysis lab \u2192 Models).", true);
+        return;
+    }
+    if (predictionCharts) {
+        Object.values(predictionCharts).forEach((chart) => chart.destroy());
+        predictionCharts = null;
+    }
     if (!predictionCharts) {
-        const modelNames = ["Baseline", "Linear Regression", "Random Forest", "Gradient Boosting"];
-        const modelKeys = ["baseline", "linear", "rf", "gb"];
+        const modelNames = realModels.map((m) => predictionLabels[m.key] || m.key);
         const comparisonOptions = predictionChartOptions({
             x: { grid: { display: false } },
             y: { beginAtZero: true, title: { display: true, text: "Error (tons)" } },
@@ -888,20 +907,20 @@ function renderPredictionCharts() {
                     datasets: [
                         {
                             label: "MAE",
-                            data: modelKeys.map((key) => predictionModels[key].mae),
+                            data: realModels.map((m) => m.metrics.mae),
                             backgroundColor: "#356ae6",
                             yAxisID: "y"
                         },
                         {
                             label: "RMSE",
-                            data: modelKeys.map((key) => predictionModels[key].rmse),
+                            data: realModels.map((m) => m.metrics.rmse),
                             backgroundColor: "#149b8a",
                             yAxisID: "y"
                         },
                         {
                             type: "line",
                             label: "R²",
-                            data: modelKeys.map((key) => predictionModels[key].r2),
+                            data: realModels.map((m) => m.metrics.r2),
                             borderColor: "#e69a36",
                             backgroundColor: "#e69a36",
                             pointRadius: 4,
@@ -916,7 +935,7 @@ function renderPredictionCharts() {
                 data: {
                     datasets: [
                         {
-                            label: "Test samples",
+                            label: "Largest-error test rows",
                             data: [],
                             backgroundColor: "#356ae6",
                             pointRadius: 5
@@ -924,7 +943,7 @@ function renderPredictionCharts() {
                         {
                             type: "line",
                             label: "Perfect prediction",
-                            data: [{ x: 0, y: 0 }, { x: 105, y: 105 }],
+                            data: [],
                             borderColor: "#e69a36",
                             borderDash: [6, 5],
                             pointRadius: 0,
@@ -934,14 +953,10 @@ function renderPredictionCharts() {
                 },
                 options: predictionChartOptions({
                     x: {
-                        min: 0,
-                        max: 105,
-                        title: { display: true, text: "Actual emissions (tons)" }
+                        title: { display: true, text: "Actual next-year emissions (tons)" }
                     },
                     y: {
-                        min: 0,
-                        max: 105,
-                        title: { display: true, text: "Predicted emissions (tons)" }
+                        title: { display: true, text: "Predicted next-year emissions (tons)" }
                     }
                 })
             }),
@@ -976,11 +991,11 @@ function renderPredictionCharts() {
             scenarios: new Chart(document.getElementById("predictionScenarioChart"), {
                 type: "bar",
                 data: {
-                    labels: scenarioLabels,
+                    labels: [],
                     datasets: [{
                         label: "Predicted emissions (tons)",
-                        data: scenarioValues,
-                        backgroundColor: ["#356ae6", "#e69a36", "#149b8a", "#8161d8", "#2b9ac1"]
+                        data: [],
+                        backgroundColor: "#356ae6"
                     }]
                 },
                 options: predictionChartOptions({
@@ -989,7 +1004,8 @@ function renderPredictionCharts() {
             })
         };
         predictionCharts.scenarios.options.plugins.tooltip.callbacks.label = (context) => {
-            const change = ((context.parsed.y - scenarioValues[0]) / scenarioValues[0]) * 100;
+            const base = scenarioItems.length ? scenarioItems[0].predicted : context.parsed.y;
+            const change = ((context.parsed.y - base) / base) * 100;
             const delta = context.dataIndex === 0 ? "Baseline" : `${change > 0 ? "+" : ""}${change.toFixed(1)}% vs. baseline`;
             return `${context.parsed.y} tons (${delta})`;
         };
@@ -997,16 +1013,22 @@ function renderPredictionCharts() {
 
     updatePredictionScatter();
     updateSensitivityChart();
+    updateScenarioChart();
     Object.values(predictionCharts).forEach((chart) => chart.resize());
 }
 
-document.getElementById("predictionModelSelect").addEventListener("change", updatePredictionScatter);
-document.getElementById("predictionFeatureSelect").addEventListener("change", updateSensitivityChart);
-document.getElementById("resetPredictions").addEventListener("click", () => {
-    document.getElementById("predictionModelSelect").value = "rf";
-    document.getElementById("predictionFeatureSelect").value = "load";
+document.getElementById("predictionModelSelect").addEventListener("change", () => {
     updatePredictionScatter();
     updateSensitivityChart();
+    updateScenarioChart();
+});
+document.getElementById("predictionFeatureSelect").addEventListener("change", updateSensitivityChart);
+document.getElementById("resetPredictions").addEventListener("click", () => {
+    document.getElementById("predictionModelSelect").selectedIndex = 0;
+    document.getElementById("predictionFeatureSelect").value = "gross";
+    updatePredictionScatter();
+    updateSensitivityChart();
+    updateScenarioChart();
 });
 
 /* ---------- dashboard: buttons ---------- */

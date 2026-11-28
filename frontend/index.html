@@ -103,44 +103,37 @@
             <section class="view" id="view-predictions" hidden>
                 <header>
                     <h2>Emissions predictions</h2>
-                    <p class="muted">Explore model performance, test predictions, input sensitivity and what-if scenarios.</p>
+                    <p class="muted">Model performance, test predictions, input sensitivity and what-if scenarios from the trained models. Train models in Analysis lab &rarr; Models first.</p>
                 </header>
-                <section class="prediction-notice" role="note">
-                    <strong>Demo data:</strong> These values are synthetic examples for layout and exploration only.
-                    They are not trained on your imported records and are not real EPA predictions.
-                </section>
                 <ul class="kpis prediction-kpis">
-                    <li><span>Selected model</span><strong id="predictionModelName">Random Forest</strong></li>
-                    <li><span>Test MAE (demo)</span><strong id="predictionMae">4.8 tons</strong></li>
-                    <li><span>Test R² (demo)</span><strong id="predictionR2">0.91</strong></li>
+                    <li><span>Selected model</span><strong id="predictionModelName">&mdash;</strong></li>
+                    <li><span>Test MAE</span><strong id="predictionMae">&mdash;</strong></li>
+                    <li><span>Test R²</span><strong id="predictionR2">&mdash;</strong></li>
                 </ul>
                 <section class="panel prediction-controls">
                     <label for="predictionModelSelect">Model for actual vs. predicted</label>
-                    <select id="predictionModelSelect">
-                        <option value="rf">Random Forest</option>
-                        <option value="linear">Linear Regression</option>
-                        <option value="gb">Gradient Boosting</option>
-                        <option value="baseline">Baseline</option>
-                    </select>
+                    <select id="predictionModelSelect"></select>
                     <label for="predictionFeatureSelect">Sensitivity input</label>
                     <select id="predictionFeatureSelect">
-                        <option value="load">Gross load (MWh)</option>
-                        <option value="so2">SO₂ emissions (tons)</option>
-                        <option value="nox">NOₓ emissions (tons)</option>
+                        <option value="gross">Gross load (MWh)</option>
+                        <option value="heatInput">Heat input (mmBtu)</option>
+                        <option value="operatingTime">Operating time (hours)</option>
+                        <option value="previousCo2">Previous-year CO₂ (tons)</option>
+                        <option value="previousSo2">Previous-year SO₂ (tons)</option>
+                        <option value="previousNox">Previous-year NOₓ (tons)</option>
                     </select>
-                    <button type="button" id="resetPredictions" class="secondary-button">Reset demo</button>
+                    <button type="button" id="resetPredictions" class="secondary-button">Reset</button>
                 </section>
                 <div class="prediction-grid">
                     <section class="panel">
                         <div class="chart-heading">
-                            <div><h4>1. Model comparison</h4><p>MAE and RMSE (tons) and R² across all four models</p></div>
-                            <span class="chart-source">Synthetic</span>
+                            <div><h4>1. Model comparison</h4><p>Test MAE and RMSE (tons) and R² across the trained models</p></div>
                         </div>
-                        <div class="prediction-chart-container"><canvas id="predictionComparisonChart" role="img" aria-label="Comparison of four prediction models"></canvas></div>
+                        <div class="prediction-chart-container"><canvas id="predictionComparisonChart" role="img" aria-label="Comparison of trained prediction models"></canvas></div>
                     </section>
                     <section class="panel">
                         <div class="chart-heading">
-                            <div><h4>2. Actual vs. predicted</h4><p>Test-set predictions for the selected model</p></div>
+                            <div><h4>2. Actual vs. predicted</h4><p>Largest-error test rows for the selected model (next-year CO₂)</p></div>
                         </div>
                         <div class="prediction-chart-container"><canvas id="predictionScatterChart" role="img" aria-label="Actual versus predicted emissions"></canvas></div>
                         <p class="muted">Points closer to the diagonal indicate more accurate predictions.</p>
@@ -154,22 +147,22 @@
                     </section>
                     <section class="panel">
                         <div class="chart-heading">
-                            <div><h4>4. Scenario comparison</h4><p>Illustrative baseline and what-if scenarios</p></div>
+                            <div><h4>4. Scenario comparison</h4><p>Baseline and what-if scenarios for the latest complete record</p></div>
                         </div>
                         <div class="prediction-chart-container"><canvas id="predictionScenarioChart" role="img" aria-label="Predicted emissions by scenario"></canvas></div>
                     </section>
                 </div>
             </section>
 
-            <!-- PHASE 2 ANALYSIS DEMO -->
+            <!-- ANALYSIS LAB -->
             <section class="view" id="view-analysis" hidden>
                 <header>
                     <h2>Analysis lab</h2>
-                    <p class="muted">Explore synthetic emissions data with filters, indicators, statistics, comparisons, impact estimates, model demos and charts.</p>
+                    <p class="muted">Explore the imported EPA emissions records with filters, indicators, statistics, comparisons, TRACI impact estimates, models and charts.</p>
                 </header>
                 <section class="prediction-notice" role="note">
-                    <strong>Frontend demo:</strong> Analysis uses synthetic records and illustrative TRACI factors.
-                    Nothing here is an official EPA result, a trained model, or a measured environmental impact.
+                    <strong>Note:</strong> Results are computed from the imported CAMPD annual records.
+                    Model predictions describe learned associations, and TRACI results are potential-impact estimates, not measured environmental harm.
                 </section>
                 <section class="panel">
                     <div class="table-heading">
@@ -180,11 +173,8 @@
                         </div>
                     </div>
                     <form id="analysisFilters" class="analysis-filter-grid">
-                        <label>Demo dataset
-                            <select name="dataset" id="analysisDataset">
-                                <option value="campd-demo">CAMPD sample (synthetic)</option>
-                                <option value="scenario-demo">Scenario sample (synthetic)</option>
-                            </select>
+                        <label>Dataset
+                            <select name="dataset" id="analysisDataset"></select>
                         </label>
                         <label>From year <select name="fromYear" id="analysisFromYear"></select></label>
                         <label>To year <select name="toYear" id="analysisToYear"></select></label>
@@ -199,7 +189,7 @@
                         <label>Min. gross load (MWh) <input name="minGrossLoad" id="analysisMinGross" type="number" min="0" step="1000" placeholder="No minimum"></label>
                     </form>
                     <div class="analysis-saved-row">
-                        <label>Saved demo analyses
+                        <label>Saved analyses
                             <select id="analysisSavedSelect"><option value="">Choose a saved analysis</option></select>
                         </label>
                         <button type="button" id="analysisLoadSaved" class="secondary-button">Load</button>
