@@ -258,39 +258,39 @@
         return record;
     }
 
-    function buildDemoRecords() {
-        for (const datasetId of ["campd-demo", "scenario-demo"]) {
-            facilities.forEach((facility, facilityIndex) => {
-                for (let unitIndex = 0; unitIndex < 2; unitIndex++) {
-                    years.forEach((year, yearIndex) => {
-                        if (datasetId === "scenario-demo" && (facilityIndex > 3 || year < 2022)) return;
-                        state.records.push(makeRecord(facility, facilityIndex, unitIndex, year, yearIndex, datasetId));
-                    });
-                }
-            });
-        }
-        const byUnit = new Map();
+    async function loadRecords() {
+        const data = await apiRequest("/analysis/records", { method: "GET" });
+        state.records = data.items.map((record) => ({ ...record, datasetId: record.source }));
         state.records.forEach((record) => {
-            const key = `${record.datasetId}|${record.unit}`;
-            if (!byUnit.has(key)) byUnit.set(key, []);
-            byUnit.get(key).push(record);
-        });
-        byUnit.forEach((rows) => {
-            rows.sort((a, b) => a.year - b.year);
-            rows.forEach((record, index) => {
-                const previous = rows[index - 1];
-                record.previousCo2 = previous ? previous.co2 : null;
-                record.previousSo2 = previous ? previous.so2 : null;
-                record.previousNox = previous ? previous.nox : null;
-                ["co2", "so2", "nox"].forEach((pollutant) => {
-                    const value = toNumber(record[pollutant]);
-                    const previousValue = previous ? toNumber(previous[pollutant]) : Number.NaN;
-                    const absolute = Number.isFinite(value) && Number.isFinite(previousValue) ? value - previousValue : Number.NaN;
-                    record[`${pollutant}Yoy`] = absolute;
-                    record[`${pollutant}YoyPct`] = divide(absolute, previousValue) * 100;
-                });
+            ["co2", "so2", "nox"].forEach((pollutant) => {
+                const value = toNumber(record[pollutant]);
+                const previousValue = toNumber(record[`previous${pollutant.charAt(0).toUpperCase()}${pollutant.slice(1)}`]);
+                const absolute = Number.isFinite(value) && Number.isFinite(previousValue) ? value - previousValue : Number.NaN;
+                record[`${pollutant}Yoy`] = absolute;
+                record[`${pollutant}YoyPct`] = divide(absolute, previousValue) * 100;
             });
         });
+    }
+
+    async function init() {
+        try {
+            await loadRecords();
+            try { await loadFactorsExcel(); } catch (error) { console.warn(error.message); }
+        } catch (error) {
+            status.textContent = error.message;
+            return;
+        }
+        const datasets = unique(state.records.map((row) => row.source)).sort();
+        $("#analysisDataset").innerHTML = `<option value="">All datasets</option>` + datasets.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+        refreshFilterOptions();
+        $("#analysisFromYear").value = "";
+        $("#analysisToYear").value = "";
+        applyUrlFilters();
+        refreshFilterOptions();
+        refreshSavedSelect();
+        bindEvents();
+        state.filtered = filterRows();
+        status.textContent = `${state.filtered.length.toLocaleString()} records loaded.`;
     }
 
     function metric(record, key) {
@@ -312,11 +312,12 @@
     }
 
     function refreshFilterOptions() {
-        const dataset = $("#analysisDataset").value || "campd-demo";
-        const datasetRows = state.records.filter((row) => row.datasetId === dataset);
+        const dataset = $("#analysisDataset").value;
+        const datasetRows = state.records.filter((row) => !dataset || row.datasetId === dataset);
+        const uniqueYears = unique(datasetRows.map((row) => row.year)).sort((a, b) => a - b)
         const choices = [
-            ["#analysisFromYear", years, "From year"],
-            ["#analysisToYear", years, "To year"],
+            ["#analysisFromYear", uniqueYears, "From year"],
+            ["#analysisToYear", uniqueYears, "To year"],
             ["#analysisState", unique(datasetRows.map((row) => row.state)).sort(), "All states"],
             ["#analysisFacility", unique(datasetRows.map((row) => row.facility)).sort(), "All facilities"],
             ["#analysisUnit", unique(datasetRows.map((row) => row.unit)).sort(), "All units"],
@@ -367,7 +368,7 @@
         const minOperating = filters.minOperatingTime ? Number(filters.minOperatingTime) : -Infinity;
         const minGross = filters.minGrossLoad ? Number(filters.minGrossLoad) : -Infinity;
         return state.records.filter((row) =>
-            row.datasetId === (filters.dataset || "campd-demo") &&
+            (!filters.dataset || row.datasetId === filters.dataset) &&
             row.year >= from && row.year <= to &&
             (!filters.state || row.state === filters.state) &&
             (!filters.facility || row.facility === filters.facility) &&
@@ -460,7 +461,7 @@
                 <div><span>Units</span><strong>${distinctCount(rows, "unit")}</strong></div>
                 <div><span>Years</span><strong>${distinctCount(rows, "year")}</strong></div>
             </div>
-            <p class="muted">Source: ${escapeHtml(rows[0]?.source || "No records")} · Years: ${escapeHtml(unique(rows.map((row) => row.year)).sort((a, b) => a - b).join(", ") || "none")} · All records shown are synthetic demo data.</p>
+            <p class="muted">Source: ${escapeHtml(unique(rows.map((row) => row.source)).join(", ") || "No records")} · Years: ${escapeHtml(unique(rows.map((row) => row.year)).sort((a, b) => a - b).join(", ") || "none")} · All records shown are synthetic demo data.</p>
         </section>
         <section class="panel"><div class="table-heading"><h4>Derived indicators</h4>${resultButtons()}</div>
             <p class="muted">A missing input or zero denominator produces an unavailable value (NaN internally), never a fabricated zero.</p>
@@ -720,16 +721,17 @@
         const options = (values, selected) => values.map((value) =>
             `<option${value === selected ? " selected" : ""}>${escapeHtml(value)}</option>`
         ).join("");
+        // turned accept to excel files since thats the traci file I have; easily changeable--preserved old functions--
+        // <button type="button" class="secondary-button" data-action="download-impact-template">Download CSV template</button>
+        // ${usingUploadedFactors ? '<button type="button" class="secondary-button" data-action="reset-impact-factors">Restore demo factors</button>' : ""}
         return `<section class="panel"><h4>TRACI impact estimate</h4>
             <div class="analysis-factor-upload">
                 <div>
                     <strong>${usingUploadedFactors ? "Your uploaded TRACI factors are active" : "Using illustrative demo factors"}</strong>
-                    <p class="muted">Upload a CSV with columns: pollutant, medium, category, version, value, unit. Uploads stay in this browser tab.</p>
+                    <p class="muted">Upload Official Traci Excel Sheets Please</p>
                 </div>
-                <input type="file" id="impactFactorFile" accept=".csv,text/csv" hidden>
-                <button type="button" class="secondary-button" data-action="choose-impact-factors">Upload TRACI CSV</button>
-                <button type="button" class="secondary-button" data-action="download-impact-template">Download CSV template</button>
-                ${usingUploadedFactors ? '<button type="button" class="secondary-button" data-action="reset-impact-factors">Restore demo factors</button>' : ""}
+                <input type="file" id="impactFactorFile" accept=".xlsx,.xls" hidden>
+                <button type="button" class="secondary-button" data-action="choose-impact-factors">Upload TRACI Excel</button>
             </div>
             <form class="analysis-inline-form" data-analysis-form="impact">
                 <label>Pollutant<select name="pollutant">${options(pollutantValues, state.impact.pollutant)}</select></label>
@@ -1452,7 +1454,24 @@
         status.classList.toggle("err", error);
     }
 
-    async function loadImpactFactors(file) {
+    async function loadFactorsExcel() {
+        const data = await apiRequest("/traci/factors", { method: "GET" });
+        factors = data.items.length ? data.items : demoFactors;
+        usingUploadedFactors = data.items.length > 0;
+    }
+
+    async function loadImpactFactorsExcel(file) {
+        try {
+            await apiRequest("/traciUpload", { form: formWith({ file }) });
+            await loadFactorsExcel();
+            renderActive();
+            notify(`Imported TRACI factors from "${file.name}".`);
+        } catch (error) {
+            notify(`Could not import TRACI file: ${error.message}`, true);
+        }
+    }
+
+    async function loadImpactFactorsCSV(file) {
         try {
             const uploadedFactors = parseImpactFactorsCsv(await file.text());
             const currentFactor = uploadedFactors.find((factor) =>
@@ -1649,7 +1668,8 @@
         $("#analysisApplyFilters").addEventListener("click", () => applyFilters());
         $("#analysisResetFilters").addEventListener("click", () => {
             filterForm.reset();
-            $("#analysisDataset").value = "campd-demo";
+            $("#analysisDataset").selectedIndex = 0;
+            //$("#analysisDataset").value = "campd-demo";
             ["fromYear", "toYear", "state", "facility", "unit", "fuel", "unitType", "control", "program"].forEach((name) => {
                 filterForm.elements.namedItem(name).value = "";
             });
@@ -1780,23 +1800,20 @@
             }
         });
         content.addEventListener("change", (event) => {
+            const impactForm = event.target.closest('[data-analysis-form="impact"]');
+            if (impactForm && event.target.tagName === "SELECT") {
+                updateAnalysisForm(impactForm);
+                return;
+            }
+
             if (event.target.id !== "impactFactorFile") return;
             const [file] = event.target.files;
             event.target.value = "";
-            if (file) loadImpactFactors(file);
+            if (file) loadImpactFactorsExcel(file);
         });
     }
 
-    buildDemoRecords();
-    refreshFilterOptions();
-    $("#analysisFromYear").value = "";
-    $("#analysisToYear").value = "";
-    applyUrlFilters();
-    refreshFilterOptions();
-    refreshSavedSelect();
-    bindEvents();
-    state.filtered = filterRows();
-    status.textContent = `${state.filtered.length.toLocaleString()} synthetic records loaded.`;
+    init();
 
     window.addEventListener("epa:viewchange", (event) => {
         if (event.detail === "analysis") {

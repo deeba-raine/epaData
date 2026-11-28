@@ -408,6 +408,10 @@ def traciImport():
     return jsonify({'error': 'Issues Detected in the SO2 Row'})
 
 
+@api.get('/traci/factors')
+def getAllFactors():
+    return jsonify({'items': [{"pollutant": f.mapping.lower(), "medium": f.medium, "category": f.category, "version": f.version, "value": f.CF, "unit": f.unit} for f in manage.getFactors()]})
+
 @api.get('/traci/factors/<ver>')
 def getVerCategories(ver):
     # returns a list of the version's categories, mediums, and pollutents

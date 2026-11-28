@@ -450,12 +450,16 @@ def getFactor(chem, ver, cat) -> float | None:
     fac = db.session.get(table.Factor, (ver, chem, cat))
     return fac.CF if fac is not None else None
 
-def getFactors(ver: str, chem: str=None) -> list:
+def getFactors(ver: str=None, chem: str=None) -> list:
     # returns a list of objects so categories, CF, chemicals, etc. are accessable/quantifiable
-    if chem is None:
-        # return all factors in that version
-        return table.Factor.query.filter_by(version = ver).all()
-    return table.Factor.query.filter_by(version = ver, mapping=chem).all()
+    query = table.Factor.query
+    if ver is not None:
+        # return all in that version of Traci
+        query = query.filter_by(version=ver)
+    if chem is not None:
+        # return all factors of that pollutant
+        query = query.filter_by(db.func.lower(table.Factor.mapping) == chem.lower())
+    return query.all()
 
 def getAllT() -> list:
     fields = {"facility_id": table.Facility.id, "facility_name": table.Facility.name, "state": table.Facility.state,
